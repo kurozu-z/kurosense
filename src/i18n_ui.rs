@@ -1,6 +1,15 @@
 // Additional UI labels; view and backend messages are maintained separately.
 pub(super) fn translate(s:&str)->Option<String>{
     let exact=match s {
+        "Режим контроллера не подтверждён." => "Controller mode was not confirmed.",
+        "Служба не ответила на запрос состояния. Повтори после её ответа." => "Status check timed out. Retry after the service responds.",
+        "Дождись подключения выбранного контроллера." => "Wait for the selected controller to connect.",
+        "Выбранный контроллер изменился. Повтори переключение." => "Selected controller changed. Retry the switch.",
+        "Проверь драйвер и отключи другой виртуальный режим." => "Check the driver and disable the other virtual mode.",
+        "Служба контроллера недоступна. Переподключи HID." => "Controller service unavailable. Reconnect HID.",
+        "Режим контроллера обновлён." => "Controller mode updated.",
+        "Нет ответа на переключение режима. Проверь текущий режим или переподключи HID." => "No reply to the mode switch. Check the current mode or reconnect HID.",
+        "Переключение режима…" => "Switching controller mode…",
         "Привязанные игры" => "Bound games",
         "HD-пакеты:" => "HD packets:",
         "Для HD-теста нужен прямой Bluetooth" => "Direct Bluetooth required for the HD test",

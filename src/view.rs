@@ -693,13 +693,13 @@ impl App {
         for(i,(mode,title))in[("none","DualSense"),("xbox","Xbox 360"),("ds4","DualShock 4")].into_iter().enumerate(){
             let enabled=free&&(mode=="none"||mode==selected_mode||(!emulated&&allowed));
             if v.btn(274.+i as f32*241.,516.,233.,title,mode==selected_mode,enabled)&&mode!=selected_mode{
-                self.request_operation(ConnectionAction::Emulation(mode.into()));
+                self.request_emulation(mode);
             }
         }
         let old=self.dead;
         v.range(274.,577.,310.,"Мёртвая зона",&mut self.dead,0,45,true,|n|format!("{n}"));
         if self.dead!=old{self.send(json!({"op":"dead","dead":self.dead}));}
-        v.text(612.,581.,13.,if !online{"Подключи геймпад."}else if emulated{"Перед сменой вернись в DualSense."}else if allowed{"Можно включить виртуальный геймпад."}else{"Проверь драйвер и владельца vDS."},MUTE);
+        v.text(612.,581.,13.,if self.emulation_gate.active()||matches!(&self.gate.queued,Some(ConnectionAction::Emulation{..})){"Переключение режима…"}else if !online{"Подключи геймпад."}else if emulated{"Перед сменой вернись в DualSense."}else if allowed{"Можно включить виртуальный геймпад."}else{"Проверь драйвер и владельца vDS."},MUTE);
         v.text(274.,634.,12.,"HidHide не меняется автоматически: игре могут быть видны оба устройства.",MUTE);
     }
     fn diagnostics(&mut self, v: &View) {

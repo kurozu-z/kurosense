@@ -17,6 +17,8 @@ A native Windows x64 controller manager for DualSense, built in Rust.
 - Unified scrollable dropdowns for devices and game bindings. (Device names are preserved.)
 - Repeatable HD test scheduling with a bounded startup pulse, clean initialization and silent drain; verified quad routing for USB/vDS. Physical feedback must still be confirmed by the player.
 
+- Exact packed DualShock 4 report ABI; explicit mode-switch acknowledgement, rejection recovery and bounded UI timeout.
+
 ### Download
 
 Extract the Windows x64 ZIP and launch **KuroSense.exe**. You do not need an additional driver for direct standard HID access. For virtual USB or ViGEm emulation, install the corresponding external driver from its official project release. See the README for setup and mode switching.

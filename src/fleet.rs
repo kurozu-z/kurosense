@@ -181,7 +181,14 @@ pub(super) fn worker(rx:mpsc::Receiver<Value>,p:Proxy) {
                     let id=v["device_id"].as_str().unwrap_or(&selected);
                     let unscoped=v["device_id"].as_str().is_none();
                     let needs_choice=matches!(op,"lighting-restore"|"feedback-restore"|"dead") && unscoped && !pending.scope_seen && !chosen && lanes.values().filter(|l|l.absent.is_none()).count()>1;
-                    if needs_choice { pending.save("",v); }
+                    if matches!(op,"emulation"|"xbox"){
+                        let request=v["emulation_request"].as_u64();
+                        let id=id.to_owned();
+                        if !lanes.get(&id).filter(|l|l.absent.is_none()).is_some_and(|l|l.tx.send(v).is_ok()){
+                            let mut r=super::emulation_result(request,None,Some("Selected controller is not accessible".into()));
+                            r["device_id"]=json!(id);let _=p.send_event(r);
+                        }
+                    } else if needs_choice { pending.save("",v); }
                     else if let Some(l)=lanes.get(id).filter(|l|l.absent.is_none()) {
                         let _=l.tx.send(v);
                     } else {let id=id.to_owned();pending.save(&id,v);}
@@ -225,7 +232,9 @@ pub(super) fn worker(rx:mpsc::Receiver<Value>,p:Proxy) {
         }
         for (id,l) in &mut lanes {
             for mut v in l.reply.try_iter() {
-                if id==&selected{
+                // Tagged completion from a former selection must still reach UI so
+                // its own watchdog can correlate it. Do not promote its input state.
+                if id==&selected || (v["emulation_result"]==true && v["emulation_request"].as_u64().is_some()){
                     if let Some(on)=v["online"].as_bool(){
                         selected_online=on;selected_writable=on&&v["writable"]==true;
                         if !on { ah.stop(); }

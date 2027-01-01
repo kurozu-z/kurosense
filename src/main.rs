@@ -92,6 +92,22 @@ fn play(d: &io::Pad, seq: &mut u8, out: Output) -> Result<(), String> {
     *seq = (*seq + 1) & 15;
     d.send(&mut b)
 }
+/// Immediate, separate acknowledgement of a mode switch; never replace the
+/// telemetry/input frame with this partial event. A null request is unsolicited loss.
+fn emulation_result(request:Option<u64>,actual:Option<xbox::Kind>,error:Option<String>)->Value{
+    let mut v=json!({"emulation_result":true,"emulation_request":request,
+        "emulation":actual.map(xbox::Kind::name).unwrap_or("none"),"xb":actual==Some(xbox::Kind::Xbox)});
+    if let Some(e)=error {v["emulation_error"]=json!(e);v["note"]=v["emulation_error"].clone();}
+    v
+}
+#[test] fn failed_virtual_request_reports_actual_mode_and_correlation() {
+    let v=emulation_result(Some(7),None,Some("driver error".into()));
+    assert_eq!(v["emulation_request"],7);assert_eq!(v["emulation"],"none");assert_eq!(v["xb"],false);
+    assert_eq!(v["emulation_error"],"driver error");assert!(v.get("online").is_none());
+    let v=emulation_result(Some(8),Some(xbox::Kind::Ds4),None);
+    assert_eq!(v["emulation"],"ds4");assert_eq!(v["emulation_result"],true);
+    assert!(v.get("emulation_error").is_none());assert_eq!(v["xb"],false);
+}
 fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
     let mut device: Option<io::Pad> = None;
     let mut xbox: Option<xbox::Xbox> = None;
@@ -109,6 +125,7 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
     let mut manual = false;
     let mut lighting = lighting::Lighting::default();
     let mut wanted:Option<xbox::Kind> = None;
+    let mut mode_request=None::<u64>;
     let mut hd=hd_test::Test::default();
     let mut present=true;
     let mut disconnected:Option<Instant>=None;
@@ -122,6 +139,7 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
     loop {
         if disconnected.is_some_and(|t| t.elapsed()>=Duration::from_secs(5)) && (xbox.is_some() || wanted.is_some()){
             xbox=None;wanted=None;
+            let _=p.send_event(emulation_result(mode_request.take(),None,Some("Virtual target released after reconnect timeout".into())));
             let _=p.send_event(json!({"online":false,"xb":false,"emulation":"none","error":"Virtual target released after reconnect timeout"}));
         }
         if device.is_none() && Instant::now() >= scan && present {
@@ -148,8 +166,15 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
         }
         if let Some(kind)=wanted.filter(|_|device.is_some() && xbox.is_none() && !ep.virtual_usb && disconnected.is_none()){
             match xbox::Xbox::connect_kind(kind) {
-                Ok(x)=>{xbox=Some(x);tell(&p,format!("{} connected",kind.name()));}
-                Err(e)=>{wanted=None;let m=format!("{}: {e}",kind.name());let _=p.send_event(json!({"emulation_error":m,"note":m,"emulation":"none","xb":false}));}
+                Ok(x)=>{
+                    xbox=Some(x);
+                    let _=p.send_event(emulation_result(mode_request.take(),Some(kind),None));
+                    tell(&p,format!("{} connected",kind.name()));
+                }
+                Err(e)=>{
+                    wanted=None; let m=format!("{}: {e}",kind.name());
+                    let _=p.send_event(emulation_result(mode_request.take(),None,Some(m)));
+                }
             }
         }
         let cmd = if device.is_none() {
@@ -177,6 +202,11 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                     let keep=ep.stable && op!="exit";
                     if let Some(x)=xbox.as_mut(){if x.neutral().is_err() || !keep {xbox=None;wanted=None;}}
                     if op=="exit"{return;}
+                    if mode_request.is_some(){
+                        // Cannot acknowledge a requested target after a pipe/transport
+                        // change until it has actually been created and validated.
+                        if xbox.is_none(){wanted=None;let _=p.send_event(emulation_result(mode_request.take(),None,Some("Controller changed during mode switch".into())));}
+                    }
                     disconnected.get_or_insert_with(Instant::now);
                     present=op=="__endpoint";
                     if present { if let Some(path)=v["path"].as_str(){ep.path=path.into();ep.bt=v["bt"]==true;} }
@@ -184,23 +214,34 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                     let _=p.send_event(json!({"online":false,"xb":xbox.as_ref().is_some_and(|x|x.kind==xbox::Kind::Xbox),"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none"),"error":"Waiting for controller"}));
                 }
                 "xbox" | "emulation" | "__vds-lock" => {
+                    let request=v["emulation_request"].as_u64();
                     let mode=if op=="__vds-lock"{None}
                         else if op=="xbox"{(v["on"]==true).then_some(xbox::Kind::Xbox)}
-                        else {match v["mode"].as_str(){Some("none")=>None,Some("xbox")=>Some(xbox::Kind::Xbox),Some("ds4")=>Some(xbox::Kind::Ds4),_=>continue}};
+                        else {match v["mode"].as_str(){Some("none")=>None,Some("xbox")=>Some(xbox::Kind::Xbox),Some("ds4")=>Some(xbox::Kind::Ds4),_=>{
+                            let _=p.send_event(emulation_result(request,xbox.as_ref().map(|x|x.kind),Some("Unknown emulation mode".into())));continue;
+                        }}};
                     if op=="__vds-lock" && hd.active(){hd.disconnected();}
-                    if mode==wanted && xbox.as_ref().map(|x|x.kind)==mode{continue;}
                     if let Some(n)=v["dead"].as_u64(){dead=n.min(60) as u8;}
+                    if mode==wanted && xbox.as_ref().map(|x|x.kind)==mode{
+                        if op!="__vds-lock"{let _=p.send_event(emulation_result(request,mode,None));}
+                        continue;
+                    }
                     if mode.is_some() {
                         // Also gate non-UI/voice callers. Never detach or hide anything implicitly.
-                        let allowed=!ep.virtual_usb && device.is_some() && bridge::run("list","").ok().is_some_and(|h|io::vigem_allowed(&ep,&h));
+                        let allowed=!ep.virtual_usb && device.is_some() && disconnected.is_none() && bridge::run("list","").ok().is_some_and(|h|io::vigem_allowed(&ep,&h));
                         if !allowed {let m="Virtual target unavailable: check ViGEmBus and detach active vDS routing first.";
-                            let _=p.send_event(json!({"note":m,"emulation_error":m,"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none")})); continue;}
+                            let _=p.send_event(emulation_result(request,xbox.as_ref().map(|x|x.kind),Some(m.into()))); continue;}
                     }
                     if let Some(d)=&device {
                         hd.cancel(&mut seq,|b|d.send(b));feedback.cancel_touch(d.writable && !ep.virtual_usb,|out|play(d,&mut seq,out));
                         if xbox.is_some() || stop.is_some() {let _=play(d,&mut seq,Output{rumble:Some([0;2]),..Default::default()});}
                     }
+                    if let Some(old)=mode_request.take(){
+                        let _=p.send_event(emulation_result(Some(old),None,Some("Mode switch superseded".into())));
+                    }
                     hd.disconnected();stop=None;xbox=None;wanted=mode;game_rumble=[0;2];audio_dirty=audio_rumble.is_some();
+                    if mode.is_some(){mode_request=request;}
+                    else{let _=p.send_event(emulation_result(request,None,None));}
                 }
                 "feedback-restore"=>{
                     if let Some(pref)=feedback::Preferences::parse(&v["feedback"]){feedback.set(pref);}
@@ -328,6 +369,9 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
             Err(_) => {
                 hd.disconnected();device=None;stop=None;contacts=[None;2];
                 if let Some(x)=xbox.as_mut(){if x.neutral().is_err() || !ep.stable{xbox=None;wanted=None;}}
+                if let Some(req)=mode_request.take(){
+                    wanted=None;let _=p.send_event(emulation_result(Some(req),None,Some("Controller disconnected during mode switch".into())));
+                }
                 disconnected.get_or_insert(now);scan=now+Duration::from_millis(250);
                 let _=p.send_event(json!({"online":false,"xb":xbox.as_ref().is_some_and(|x|x.kind==xbox::Kind::Xbox),"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none"),"error":"Controller disconnected"}));
                 continue;
@@ -366,9 +410,11 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                         ); }
                     }
                     Err(e) => {
-                        xbox = None;
-                        wanted = None;
-                        tell(&p, e)
+                        let m=format!("{} input: {e}",x.kind.name());
+                        xbox=None;wanted=None;game_rumble=[0;2];
+                        if stop.is_none(){let a=audio_rumble.map(|x|x.0).unwrap_or([0;2]);
+                            let _=play(d,&mut seq,Output{rumble:Some(feedback.rumble(a)),..Default::default()});}
+                        let _=p.send_event(emulation_result(mode_request.take(),None,Some(m)));
                     }
                     _ => {}
                 }

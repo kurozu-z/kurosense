@@ -2,6 +2,7 @@
 // as keys so the existing RU interface and profile formats retain their labels.
 pub(super) fn translate(s: &str) -> Option<String> {
     let label = match s {
+        "Переключение режима…" => "Switching mode…",
         "Для HD-теста нужен прямой Bluetooth" => "Direct Bluetooth is required for HD test",
         "Нужен один USB/vDS-контроллер" => "One USB/vDS controller required",
         "Геймпад" => "Gamepad",

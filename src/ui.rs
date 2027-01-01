@@ -119,7 +119,64 @@ enum PollMode {
 enum ConnectionAction {
     Usb { op: String, address: String },
     Xbox(bool),
-    Emulation(String),
+    Emulation { mode:String, device:String },
+}
+impl ConnectionAction {
+    fn stops_emulation(&self)->bool {
+        matches!(self,Self::Xbox(false))||matches!(self,Self::Emulation{mode,..} if mode=="none")
+    }
+}
+const LIST_WAIT_LIMIT:Duration=Duration::from_secs(7);
+const EMULATION_WAIT_LIMIT:Duration=Duration::from_secs(6);
+
+#[derive(Debug)]
+struct PendingEmulation {
+    request:u64,
+    device:String,
+    mode:String,
+    deadline:Instant,
+}
+#[derive(Default,Debug)]
+struct EmulationGate {
+    serial:u64,
+    pending:Option<PendingEmulation>,
+}
+#[derive(Debug,PartialEq,Eq)]
+struct EmulationReply {
+    actual:Option<String>,
+    error:Option<String>,
+    note:Option<String>,
+}
+fn actual_mode(v:&Value)->Option<&str>{
+    v["emulation"].as_str().filter(|m|matches!(*m,"none"|"xbox"|"ds4"))
+}
+impl EmulationGate {
+    fn active(&self)->bool{self.pending.is_some()}
+    fn start(&mut self,device:&str,mode:&str,now:Instant)->Option<u64>{
+        if self.active()||device.is_empty()||!matches!(mode,"none"|"xbox"|"ds4"){return None;}
+        self.serial=self.serial.wrapping_add(1).max(1);
+        self.pending=Some(PendingEmulation{request:self.serial,device:device.to_owned(),mode:mode.to_owned(),deadline:now+EMULATION_WAIT_LIMIT});
+        Some(self.serial)
+    }
+    fn resolve(&mut self,event:&Value)->Option<EmulationReply>{
+        let wanted=self.pending.as_ref()?;
+        if event["emulation_result"]!=true||event["emulation_request"].as_u64()!=Some(wanted.request)
+            ||event["device_id"]!=wanted.device.as_str(){return None;}
+        let actual=actual_mode(event).map(str::to_owned);
+        let error=event["emulation_error"].as_str().filter(|s|!s.is_empty()).map(str::to_owned)
+            .or_else(||(actual.as_deref()!=Some(wanted.mode.as_str())).then(||"Режим контроллера не подтверждён.".to_owned()));
+        let note=event["note"].as_str().filter(|s|!s.is_empty()).map(str::to_owned);
+        self.pending=None;
+        Some(EmulationReply{actual,error,note})
+    }
+    fn cancel_changed_device(&mut self,selected:Option<&str>)->bool{
+        if self.pending.as_ref().is_some_and(|p|Some(p.device.as_str())!=selected){
+            self.pending=None;true
+        }else{false}
+    }
+    fn expired(&mut self,now:Instant)->bool{
+        if self.pending.as_ref().is_some_and(|p|now>=p.deadline){self.pending=None;true}else{false}
+    }
 }
 #[derive(Default)]
 struct BridgeGate {
@@ -148,16 +205,25 @@ impl BridgeGate {
     // Return (ready operation, need to launch a list read).
     fn schedule(&mut self, action: ConnectionAction) -> (Option<ConnectionAction>, bool) {
         if self.blocks_controls() { return (None,false); }
+        if action.stops_emulation(){return (Some(action),false);}
         if self.mode == PollMode::Silent {
             self.queued = Some(action);
             (None,false)
-        } else if (matches!(&action,ConnectionAction::Xbox(false)) || matches!(&action,ConnectionAction::Emulation(mode) if mode=="none")) {
-            (Some(action),false)
         } else {
             self.mode = PollMode::Silent;
             self.queued = Some(action);
             (None,true)
         }
+    }
+    // A stuck read must not lock native controller controls or execute a queued
+    // operation hours later. Keep the one in-flight query in Silent mode so
+    // polling never launches an unbounded number of threads.
+    fn expire_list_wait(&mut self,elapsed:Duration)->bool{
+        if elapsed>=LIST_WAIT_LIMIT&&self.blocks_controls(){
+            self.mode=PollMode::Silent;
+            self.queued=None;
+            true
+        }else{false}
     }
     fn complete(&mut self, usable: bool) -> Option<ConnectionAction> {
         self.mode = PollMode::Idle;
@@ -170,6 +236,97 @@ fn usable_health(health: &Value) -> bool {
         && !(health["svc"] == 4 && health["ready"] != true && health["admin"] != true)
 }
 
+#[test]
+fn emulation_receiver_matches_identity_generation_and_explicit_result(){
+    let now=Instant::now();
+    let mut gate=EmulationGate::default();
+    let token=gate.start("pad-a","ds4",now).unwrap();
+    assert!(gate.start("pad-a","none",now).is_none());
+    // Stale reports and success from another physical pad cannot acknowledge.
+    assert!(gate.resolve(&json!({"online":true,"device_id":"pad-a","emulation":"ds4"})).is_none());
+    assert!(gate.resolve(&json!({"emulation_result":true,"device_id":"pad-b","emulation_request":token,"emulation":"ds4"})).is_none());
+    assert!(gate.resolve(&json!({"emulation_result":true,"device_id":"pad-a","emulation_request":token+1,"emulation":"ds4"})).is_none());
+    assert!(gate.resolve(&json!({"emulation_result":true,"device_id":"pad-a","emulation_request":null,"emulation":"none","emulation_error":"runtime loss"})).is_none());
+    assert!(gate.active());
+    let rejected=gate.resolve(&json!({"emulation_result":true,"device_id":"pad-a","emulation_request":token,"emulation":"none","emulation_error":"DS4 failed"})).unwrap();
+    assert_eq!(rejected.error.as_deref(),Some("DS4 failed"));
+    assert_eq!(rejected.actual.as_deref(),Some("none"));
+    assert!(!gate.active());
+    let next=gate.start("pad-a","ds4",now).unwrap();
+    assert_ne!(token,next);
+    assert!(gate.resolve(&json!({"emulation_result":true,"device_id":"pad-a","emulation_request":token,"emulation":"ds4"})).is_none());
+    let ok=gate.resolve(&json!({"emulation_result":true,"device_id":"pad-a","emulation_request":next,"emulation":"ds4"})).unwrap();
+    assert_eq!(ok.actual.as_deref(),Some("ds4"));assert_eq!(ok.error,None);
+    let stop=gate.start("pad-a","none",now).unwrap();
+    assert!(gate.resolve(&json!({"emulation_result":true,"device_id":"pad-a","emulation_request":stop,"emulation":"none"})).unwrap().error.is_none());
+    assert!(!gate.active());
+}
+#[test]
+fn emulation_timeout_and_selection_change_unlock_without_retargeting(){
+    let now=Instant::now();
+    let mut gate=EmulationGate::default();
+    let token=gate.start("pad-a","ds4",now).unwrap();
+    assert!(!gate.expired(now+EMULATION_WAIT_LIMIT-Duration::from_millis(1)));
+    assert!(gate.expired(now+EMULATION_WAIT_LIMIT));
+    assert!(!gate.active());
+    assert!(gate.resolve(&json!({"emulation_result":true,"device_id":"pad-a","emulation_request":token,"emulation":"ds4"})).is_none());
+    let retry=gate.start("pad-a","xbox",now).unwrap();
+    assert_ne!(token,retry);
+    assert!(!gate.cancel_changed_device(Some("pad-a")));
+    assert!(gate.cancel_changed_device(Some("pad-b")));
+    assert!(!gate.active());
+    assert!(gate.resolve(&json!({"emulation_result":true,"device_id":"pad-a","emulation_request":retry,"emulation":"xbox"})).is_none());
+    assert!(gate.start("pad-b","ds4",now).is_some());
+    assert!(gate.cancel_changed_device(None));
+}
+#[test]
+fn expired_preflight_discards_the_scoped_command_and_allows_stop(){
+    use ConnectionAction::*;
+    let mut gate=BridgeGate::default();
+    assert!(gate.begin_silent());
+    assert_eq!(gate.schedule(Emulation{mode:"ds4".into(),device:"pad-a".into()}),(None,false));
+    assert!(gate.blocks_controls());
+    assert!(!gate.expire_list_wait(LIST_WAIT_LIMIT-Duration::from_millis(1)));
+    assert!(gate.expire_list_wait(LIST_WAIT_LIMIT));
+    assert!(!gate.blocks_controls());
+    // The read remains in flight; we do not run a stale queued start.
+    let stop=Emulation{mode:"none".into(),device:"pad-a".into()};
+    assert_eq!(gate.schedule(stop),(Some(Emulation{mode:"none".into(),device:"pad-a".into()}),false));
+    assert!(gate.complete(true).is_none());
+    assert!(!gate.blocks_controls());
+}
+#[test]
+fn ui_receives_rejected_and_late_modes_without_replacing_live_input(){
+    let ctx=Context::default();
+    let mut app=App::new(&ctx,true);
+    app.adv.device_roster=json!({"selected_device":"fixture-a","devices":[{"id":"fixture-a","bt":true,"virtual_usb":false}]});
+    app.frame=json!({"device_id":"fixture-a","online":true,"emulation":"none","state":{"axes":[11,22,33,44]}});
+    let token=app.emulation_gate.start("fixture-a","ds4",Instant::now()).unwrap();
+    app.reply.send(json!({"emulation_result":true,"device_id":"fixture-a","emulation_request":token,"emulation":"none","emulation_error":"synthetic DS4 rejection"})).unwrap();
+    app.receive();
+    assert!(!app.operation_busy());
+    assert_eq!(app.frame["state"]["axes"][0],11);
+    assert_eq!(app.message,"synthetic DS4 rejection");
+    let timed=app.emulation_gate.start("fixture-a","ds4",Instant::now()-EMULATION_WAIT_LIMIT).unwrap();
+    app.reply.send(json!({"emulation_result":true,"device_id":"fixture-a","emulation_request":timed,"emulation":"ds4","note":"late synthetic response"})).unwrap();
+    app.receive();
+    assert!(!app.operation_busy());
+    assert_eq!(app.frame["emulation"],"none");
+    assert_eq!(app.frame["state"]["axes"][1],22);
+    assert_ne!(app.message,"late synthetic response");
+    let next=app.emulation_gate.start("fixture-a","ds4",Instant::now()).unwrap();
+    app.reply.send(json!({"emulation_result":true,"device_id":"fixture-a","emulation_request":next,"emulation":"ds4"})).unwrap();
+    app.receive();
+    assert!(!app.operation_busy());
+    assert_eq!(app.frame["emulation"],"ds4");
+    assert_eq!(app.frame["state"]["axes"][2],33);
+    app.reply.send(json!({"selected_device":"fixture-b","devices":[{"id":"fixture-b","bt":true,"virtual_usb":false}]})).unwrap();
+    app.reply.send(json!({"device_id":"fixture-a","online":true,"emulation":"ds4","state":{"axes":[255,0,0,0]}})).unwrap();
+    app.receive();
+    assert_eq!(app.physical_selected(),Some("fixture-b"));
+    assert_eq!(app.mode_device(),None);
+    assert_eq!(app.frame["state"]["axes"][0],11); // Older device frame ignored.
+}
 #[test]
 fn silent_poll_never_flickers_and_serializes_explicit_actions() {
     use ConnectionAction::*;
@@ -266,7 +423,8 @@ struct App {
     last: Instant,
     poll: Instant,
     gate: BridgeGate,
-    emulation_pending: Option<String>,
+    emulation_gate: EmulationGate,
+    refresh_op: Option<String>,
     waiting: Option<(String, String)>,
     sel: String,
     message: String,
@@ -358,7 +516,8 @@ impl App {
             last: now,
             poll: now,
             gate: BridgeGate::default(),
-            emulation_pending: None,
+            emulation_gate: EmulationGate::default(),
+            refresh_op: None,
             waiting: None,
             sel: String::new(),
             message: String::new(),
@@ -385,10 +544,12 @@ impl App {
             sent: false,
             paused: false,
         };
-        if connection_smoke {
+        if connection_smoke&&std::env::args().any(|a|a=="--smoke-emulation"){
+            app.emulation_fixture();
+        }else if connection_smoke {
             // Isolated UI fixture: no HID, vDS, audio, or user profile access.
             app.sel = "01:02:03:04:05:06".into();
-            app.frame = json!({"online":true,"bt":false,"xb":false,"state":{"battery":80}});
+            app.frame = json!({"online":true,"bt":false,"xb":false,"state":{"battery":80},"device_id":"mock-controller"});
             app.status = json!({"installed":true,"svc":4,"bus":true,"ready":true,
                 "virtualUsb":true,"usb":true,"speaker":false,"devices":[
                     {"name":"DualSense","address":app.sel,"registered":true,"connected":true}
@@ -405,6 +566,39 @@ impl App {
         }
         app
     }
+    fn emulation_fixture(&mut self){
+        const DEVICE:&str="ds5-fixture-001";
+        let now=Instant::now();
+        let result=|request:u64,device:&str,mode:&str,error:Option<&str>|json!({
+            "emulation_result":true,"device_id":device,"emulation_request":request,"emulation":mode,
+            "xb":mode=="xbox","emulation_error":error,"note":error
+        });
+        if self.shot==0{
+            self.adv.device_roster=json!({"selected_device":DEVICE,"devices":[{"id":DEVICE,"label":"DualSense","bt":true,"virtual_usb":false,"stable":true}]});
+            self.frame=json!({"device_id":DEVICE,"online":true,"bt":true,"writable":true,"emulation":"none","state":{"battery":80}});
+            self.status=json!({"bus":true,"ready":true,"installed":true,"svc":4,"virtualUsb":false,"devices":[]});
+        }
+        match self.shot{
+            1=>{self.emulation_gate.start(DEVICE,"ds4",now);}
+            2=>{if let Some(token)=self.emulation_gate.pending.as_ref().map(|p|p.request){
+                self.observe_emulation_result(&result(token,DEVICE,"none",Some("Virtual target unavailable: DS4 test rejection.")));
+            }}
+            3=>{if let Some(token)=self.emulation_gate.start(DEVICE,"ds4",now){
+                self.observe_emulation_result(&result(token-1,DEVICE,"none",Some("Stale result (ignored).")));
+            }}
+            4=>{if let Some(p)=self.emulation_gate.pending.as_mut(){p.deadline=now;} self.expire_operations();}
+            5=>{if let Some(token)=self.emulation_gate.start(DEVICE,"ds4",now){
+                self.observe_emulation_result(&result(token,"wrong-device","ds4",None));
+            }}
+            6=>{if let Some(token)=self.emulation_gate.pending.as_ref().map(|p|p.request){
+                self.observe_emulation_result(&result(token,DEVICE,"ds4",None));
+            }}
+            7=>{if let Some(token)=self.emulation_gate.start(DEVICE,"none",now){
+                self.observe_emulation_result(&result(token,DEVICE,"none",None));
+            }}
+            _=>{}
+        }
+    }
     fn advanced_fixture(&mut self){
         if self.shot==0{
             let _=self.rt.profiles.store.create(i18n::tr("Гонки").as_ref(),json!({}));
@@ -419,7 +613,7 @@ impl App {
         self.adv.device_roster=json!({"selected_device":"ds5-010203040506","devices":[
             {"id":"ds5-010203040506","label":"DualSense","bt":true,"stable":true,"virtual_usb":false},
             {"id":"edge-0a0b0c0d0e0f","label":"DualSense Edge","bt":false,"edge":true,"stable":true,"virtual_usb":false}]});
-        self.frame=json!({"online":true,"bt":true,"writable":false,"emulation":"none","state":{"battery":80},
+        self.frame=json!({"online":true,"bt":true,"writable":false,"emulation":"none","device_id":"ds5-010203040506","state":{"battery":80},
             "telemetry":{"hz":248.9,"mean_ms":4.02,"jitter_ms":0.74,"p95_ms":5.16,"samples":128,"age_ms":2,"gaps":1,"bt_signal":-41,"idle_seconds":12,"idle_supported":true}});
         self.status=json!({"bus":true,"ready":true,"installed":true,"svc":4,"virtualUsb":false,"devices":[]});
         if self.shot==6&&std::env::args().any(|a|matches!(a.as_str(),"--smoke-dropdown-physical"|"--smoke-dropdown-vds")){
@@ -582,18 +776,20 @@ impl App {
     }
     fn emulation_allowed(&self)->bool {
         if self.status["bus"]!=true||self.frame["online"]!=true||self.operation_busy(){return false;}
-        if let Some(id)=self.physical_selected(){
-            let usb=self.physical_devices().iter().find(|d|d["id"]==id).is_some_and(|d|d["virtual_usb"]==true);
-            io::vigem_allowed_id(id,usb,&self.status)
-        }else{
-            xbox_action(&self.status,&self.selected(),false,true,true)==XboxAction::Start
-        }
+        let Some(id)=self.mode_device()else{return false};
+        let Some(d)=self.physical_devices().iter().find(|d|d["id"]==id)else{return false};
+        io::vigem_allowed_id(id,d["virtual_usb"]==true,&self.status)
     }
     fn physical_devices(&self)->&[Value] {
         self.adv.device_roster["devices"].as_array().map(Vec::as_slice).unwrap_or(&[])
     }
     fn physical_selected(&self)->Option<&str> {
-        self.adv.device_roster["selected_device"].as_str().or_else(||self.frame["device_id"].as_str())
+        // A known empty roster is not permission to reuse the old HID frame.
+        if let Some(selected)=self.adv.device_roster.get("selected_device"){selected.as_str()}
+        else{self.frame["device_id"].as_str()}
+    }
+    fn mode_device(&self)->Option<&str>{
+        self.physical_selected().filter(|id|self.frame["device_id"]==*id)
     }
     fn select_physical(&self,id:&str) {
         if !self.operation_busy() && !self.adv.running()
@@ -602,15 +798,19 @@ impl App {
         }
     }
     fn operation_busy(&self) -> bool {
-        self.gate.blocks_controls() || self.waiting.is_some() || self.paused || self.emulation_pending.is_some()
+        self.gate.blocks_controls() || self.waiting.is_some() || self.paused || self.emulation_gate.active()
     }
     fn poll_status(&mut self) {
         if !self.smoke && !self.operation_busy() && self.gate.begin_silent() {
             self.launch_refresh("list", "");
         }
     }
+    fn list_wait_expired(&self)->bool{
+        self.refresh_op.as_deref()==Some("list")&&self.poll.elapsed()>=LIST_WAIT_LIMIT
+    }
     fn refresh(&mut self, op: &str, addr: &str) {
         if self.smoke { return; }
+        if self.list_wait_expired(){self.note("Служба не ответила на запрос состояния. Повтори после её ответа.");return;}
         if op != "list" && self.gate.mode != PollMode::Idle { return; }
         if self.gate.begin_explicit() {
             self.launch_refresh(op, addr);
@@ -618,6 +818,7 @@ impl App {
     }
     fn launch_refresh(&mut self, op: &str, addr: &str) {
         self.poll = Instant::now();
+        self.refresh_op=Some(op.to_owned());
         let q = self.reply.clone();
         let cmd = op.to_owned();
         let mac = addr.to_owned();
@@ -633,8 +834,15 @@ impl App {
     fn change(&mut self, op: &str) {
         self.request_operation(ConnectionAction::Usb {op:op.into(),address:self.sel.clone()});
     }
+    fn request_emulation(&mut self,mode:&str){
+        let Some(device)=self.mode_device().map(str::to_owned)else{
+            self.note("Дождись подключения выбранного контроллера.");return;
+        };
+        self.request_operation(ConnectionAction::Emulation{mode:mode.to_owned(),device});
+    }
     fn request_operation(&mut self, action: ConnectionAction) {
         if self.smoke || self.operation_busy() || self.audio_busy || self.adv.running() { return; }
+        if self.list_wait_expired()&&!action.stops_emulation(){self.note("Служба не ответила на запрос состояния. Повтори после её ответа.");return;}
         let (ready, needs_poll) = self.gate.schedule(action);
         if needs_poll { self.launch_refresh("list", ""); }
         if let Some(action) = ready {
@@ -644,7 +852,7 @@ impl App {
     fn perform_operation(&mut self, action: ConnectionAction) {
         match action {
             ConnectionAction::Usb { op, address } => {
-                if self.emulation() != "none" || self.emulation_pending.is_some() {
+                if self.emulation() != "none" || self.emulation_gate.active() {
                     self.note("Сначала отключи Xbox");
                     return;
                 }
@@ -664,20 +872,53 @@ impl App {
                 self.waiting = Some((op,address));
                 self.send(json!({"op":"pause"}));
             }
-            ConnectionAction::Xbox(on) => self.perform_emulation(if on {"xbox"} else {"none"}),
-            ConnectionAction::Emulation(mode) => self.perform_emulation(&mode),
+            ConnectionAction::Xbox(on) => {
+                if let Some(device)=self.mode_device().map(str::to_owned){self.perform_emulation(if on{"xbox"}else{"none"},&device);}
+            }
+            ConnectionAction::Emulation{mode,device} => self.perform_emulation(&mode,&device),
         }
     }
-    fn perform_emulation(&mut self, mode:&str) {
-        if !matches!(mode,"none"|"xbox"|"ds4") || self.adv.running() || self.smoke {return;}
+    fn perform_emulation(&mut self,mode:&str,device:&str){
+        if !matches!(mode,"none"|"xbox"|"ds4")||self.adv.running()||self.smoke{return;}
+        if self.mode_device()!=Some(device){
+            self.note("Выбранный контроллер изменился. Повтори переключение.");return;
+        }
         let current=self.emulation();
         if current==mode{return;}
-        if mode!="none" && (current!="none" || !self.emulation_allowed()) {
-            self.note("Сначала проверь драйвер и отключи другой виртуальный режим.");
+        if mode!="none"&&(current!="none"||!self.emulation_allowed()){
+            self.note("Проверь драйвер и отключи другой виртуальный режим.");return;
+        }
+        let Some(request)=self.emulation_gate.start(device,mode,Instant::now())else{return};
+        // Send the exact scoped command directly. Never enter a pending state for
+        // a command that the generic send() identity check might silently drop.
+        if self.tx.send(json!({"op":"emulation","mode":mode,"device_id":device,"dead":self.dead,"emulation_request":request})).is_err(){
+            self.emulation_gate.pending=None;
+            self.note("Служба контроллера недоступна. Переподключи HID.");
+        }
+    }
+    fn observe_emulation_result(&mut self,event:&Value){
+        let Some(device)=event["device_id"].as_str()else{return};
+        if event["emulation_request"].is_null(){
+            // Unsolicited runtime loss is not the acknowledgement of any pending
+            // request. Show its reason only for the currently selected lane.
+            if self.physical_selected()==Some(device){
+                if !self.emulation_gate.active()&&self.mode_device()==Some(device){
+                    if let Some(mode)=actual_mode(event){self.frame["emulation"]=json!(mode);self.frame["xb"]=json!(mode=="xbox");}
+                }
+                if let Some(note)=event["emulation_error"].as_str().or_else(||event["note"].as_str()){
+                    if !note.is_empty(){self.note(note);}
+                }
+            }
             return;
         }
-        self.emulation_pending=Some(mode.to_owned());
-        self.send(json!({"op":"emulation","mode":mode,"dead":self.dead}));
+        // Wrong-device, wrong generation and late results never unlock or
+        // change the visible current controller. Ordinary reports stay separate.
+        let Some(reply)=self.emulation_gate.resolve(event)else{return};
+        if self.mode_device()==Some(device){
+            if let Some(mode)=&reply.actual{self.frame["emulation"]=json!(mode);self.frame["xb"]=json!(mode=="xbox");}
+        }
+        if let Some(note)=reply.error.or(reply.note){self.note(note);}
+        else{self.note("Режим контроллера обновлён.");}
     }
     fn hd_test_active(&self)->bool {self.frame["hd_test"]["running"]==true}
     fn hd_test_progress(&self)->String{
@@ -714,7 +955,18 @@ impl App {
             let _ = sender.send(json!({"audio":true,"note":msg}));
         });
     }
+    fn expire_operations(&mut self){
+        if self.emulation_gate.expired(Instant::now()){
+            self.note("Нет ответа на переключение режима. Проверь текущий режим или переподключи HID.");
+        }
+        if self.refresh_op.as_deref()==Some("list")&&self.gate.expire_list_wait(self.poll.elapsed()){
+            self.note("Служба не ответила на запрос состояния. Повтори после её ответа.");
+        }
+    }
     fn receive(&mut self) {
+        // Expire before reading queued events. A late result cannot re-enable an
+        // expired request or dispatch a command from an old preflight.
+        self.expire_operations();
         while let Ok(v) = self.rx.try_recv() {
             if let Some(a) = v.get("audio_haptics") {
                 self.adv.audio_status=a.clone();
@@ -724,6 +976,10 @@ impl App {
                 if !self.adv.device_roster.is_object(){self.adv.device_roster=json!({});}
                 if let Some(devices)=v.get("devices"){self.adv.device_roster["devices"]=devices.clone();}
                 if let Some(selected)=v.get("selected_device"){self.adv.device_roster["selected_device"]=selected.clone();}
+                let selected=self.physical_selected().map(str::to_owned);
+                if self.emulation_gate.cancel_changed_device(selected.as_deref()){
+                    self.note("Выбранный контроллер изменился. Повтори переключение.");
+                }
             }
             if v["audio"] == true {
                 self.audio_busy = false
@@ -734,19 +990,25 @@ impl App {
                     self.refresh(&op, &m)
                 }
             }
+            if v["emulation_result"]==true {
+                self.observe_emulation_result(&v);
+                continue;
+            }
             if v.get("online").is_some() {
-                let mode=v["emulation"].as_str().unwrap_or(if v["xb"]==true{"xbox"}else{"none"});
-                if self.emulation_pending.as_ref().is_some_and(|want| mode==want || (v["online"]==false && mode=="none")) {
-                    self.emulation_pending=None;
+                if v["device_id"].as_str().is_some_and(|id|
+                    self.adv.device_roster.get("selected_device").is_some()&&self.physical_selected()!=Some(id)){
+                    continue; // Queued input from a previously selected controller.
                 }
+                if let Some(msg)=v["emulation_error"].as_str(){self.note(msg);}
                 self.frame = v;
                 continue;
             }
-            if let Some(msg) = v["note"].as_str() {
-                if msg.starts_with("Xbox: ") || v.get("emulation_error").is_some() { self.emulation_pending = None; }
-                self.note(msg)
+            if let Some(msg)=v["note"].as_str().or_else(||v["emulation_error"].as_str()){
+                // Unscoped notices never resolve a request.
+                self.note(msg);
             }
             if v.get("command").is_some() {
+                self.refresh_op=None;
                 let silent = self.gate.mode == PollMode::Silent;
                 let had_queued = self.gate.queued.is_some();
                 let old = self.active();
@@ -788,6 +1050,7 @@ impl App {
                 }
             }
         }
+        self.expire_operations();
         if !self.operation_busy() && self.gate.mode == PollMode::Idle
             && self.poll.elapsed()
                 > Duration::from_secs(if self.page == 2 || self.attached() {
@@ -843,14 +1106,14 @@ impl eframe::App for App {
                     );
                     self.shot += 1;
                     self.sent = false;
-                    if self.input_smoke {self.input_fixture();} else if self.advanced_smoke {self.advanced_fixture();} else if !self.connection_smoke { self.page = self.shot.min(4); }
+                    if self.input_smoke {self.input_fixture();} else if self.advanced_smoke {self.advanced_fixture();} else if self.connection_smoke&&std::env::args().any(|a|a=="--smoke-emulation"){self.emulation_fixture();} else if !self.connection_smoke { self.page = self.shot.min(4); }
                     self.last = Instant::now();
                     if self.shot >= if self.connection_smoke||self.input_smoke||self.advanced_smoke {8} else {5} {
                         ctx.send_viewport_cmd(ViewportCommand::Close)
                     }
                 }
             }
-            if self.connection_smoke {
+            if self.connection_smoke&&!std::env::args().any(|a|a=="--smoke-emulation") {
                 // 0 baseline, 1-2 in flight, 3 finished; repeat 4-6.
                 // 7 explicit refresh intentionally disables the controls.
                 match self.shot {
