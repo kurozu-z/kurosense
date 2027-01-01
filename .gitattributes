@@ -1,1 +1,4 @@
-licenses/** -text
+# Preserve upstream license bytes, but exclude vendor notices/artwork from language stats.
+licenses/** -text linguist-vendored=true
+assets/** linguist-vendored=true
+docs/** linguist-documentation=true

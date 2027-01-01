@@ -4,8 +4,14 @@
   <p><strong>Make your DualSense your own.</strong></p>
   <p>Native controller management, haptics and emulation for Windows.</p>
   <p>
-    <a href="https://github.com/kurozu-z/kurosense/releases/latest"><strong>Download for Windows</strong></a>
-    &nbsp;·&nbsp; English &nbsp;·&nbsp; <a href="README.ru.md">Русский</a>
+    <a href="https://github.com/kurozu-z/kurosense/releases/latest"><strong>Download</strong></a> · <a href="#a-closer-look">Screenshots</a> · <a href="#features">Features</a> · <a href="#compatibility--privacy">Privacy</a> · <a href="README.ru.md">Русский</a>
+  </p>
+  <p>
+    <a href="https://github.com/kurozu-z/kurosense/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/kurozu-z/kurosense?style=flat-square&amp;color=8B5CF6"></a>
+    <img alt="Built with Rust" src="https://img.shields.io/badge/Built%20with-Rust-8B5CF6?style=flat-square&amp;logo=rust&amp;logoColor=white">
+    <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-8B5CF6?style=flat-square&amp;logo=windows&amp;logoColor=white">
+    <a href="https://github.com/kurozu-z/kurosense/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/kurozu-z/kurosense?style=flat-square&amp;color=8B5CF6"></a>
+    <a href="https://github.com/kurozu-z/kurosense/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/kurozu-z/kurosense/total?style=flat-square&amp;color=8B5CF6"></a>
   </p>
 </div>
 
@@ -88,3 +94,15 @@ The Motion view uses [Playstation 5 Dualsense](https://sketchfab.com/3d-models/p
 Third-party libraries retain their respective licenses and notices: [Third-party notices](THIRD_PARTY_NOTICES.md). A project-wide license for KuroSense's own code has not been declared. This does not change the license of the attributed 3D model or upstream dependencies.
 
 KuroSense is an independent project and is not affiliated with or endorsed by Sony, PlayStation, Microsoft, or the third-party driver authors.
+
+## Star History
+
+<p align="center">
+  <a href="https://star-history.com/#kurozu-z/kurosense&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=kurozu-z/kurosense&amp;type=Date&amp;theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=kurozu-z/kurosense&amp;type=Date">
+      <img alt="KuroSense star history" src="https://api.star-history.com/svg?repos=kurozu-z/kurosense&amp;type=Date" width="720">
+    </picture>
+  </a>
+</p>

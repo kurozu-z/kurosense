@@ -4,8 +4,14 @@
   <p><strong>Твой DualSense. Твои настройки.</strong></p>
   <p>Нативное приложение для управления контроллером, отдачей и эмуляцией в Windows.</p>
   <p>
-    <a href="https://github.com/kurozu-z/kurosense/releases/latest"><strong>Скачать для Windows</strong></a>
-    &nbsp;·&nbsp; <a href="README.md">English</a> &nbsp;·&nbsp; Русский
+    <a href="https://github.com/kurozu-z/kurosense/releases/latest"><strong>Скачать</strong></a> · <a href="#интерфейс">Скриншоты</a> · <a href="#возможности">Возможности</a> · <a href="#совместимость-и-приватность">Приватность</a> · <a href="README.md">English</a>
+  </p>
+  <p>
+    <a href="https://github.com/kurozu-z/kurosense/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/kurozu-z/kurosense?style=flat-square&amp;color=8B5CF6"></a>
+    <img alt="Built with Rust" src="https://img.shields.io/badge/Built%20with-Rust-8B5CF6?style=flat-square&amp;logo=rust&amp;logoColor=white">
+    <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-8B5CF6?style=flat-square&amp;logo=windows&amp;logoColor=white">
+    <a href="https://github.com/kurozu-z/kurosense/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/kurozu-z/kurosense?style=flat-square&amp;color=8B5CF6"></a>
+    <a href="https://github.com/kurozu-z/kurosense/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/kurozu-z/kurosense/total?style=flat-square&amp;color=8B5CF6"></a>
   </p>
 </div>
 
@@ -89,3 +95,15 @@ KuroSense — независимый проект, который не связ�
 
 
 Скриншоты получены из приложения с тестовыми данными. Они не являются измерениями физического устройства.
+
+## История звёзд
+
+<p align="center">
+  <a href="https://star-history.com/#kurozu-z/kurosense&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=kurozu-z/kurosense&amp;type=Date&amp;theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=kurozu-z/kurosense&amp;type=Date">
+      <img alt="KuroSense star history" src="https://api.star-history.com/svg?repos=kurozu-z/kurosense&amp;type=Date" width="720">
+    </picture>
+  </a>
+</p>
