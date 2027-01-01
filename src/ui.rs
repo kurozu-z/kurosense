@@ -422,6 +422,18 @@ impl App {
         self.frame=json!({"online":true,"bt":true,"writable":false,"emulation":"none","state":{"battery":80},
             "telemetry":{"hz":248.9,"mean_ms":4.02,"jitter_ms":0.74,"p95_ms":5.16,"samples":128,"age_ms":2,"gaps":1,"bt_signal":-41,"idle_seconds":12,"idle_supported":true}});
         self.status=json!({"bus":true,"ready":true,"installed":true,"svc":4,"virtualUsb":false,"devices":[]});
+        if self.shot==6&&std::env::args().any(|a|matches!(a.as_str(),"--smoke-dropdown-physical"|"--smoke-dropdown-vds")){
+            let names=["DualSense","DualSense","DualSense Edge","DualSense - living room USB audio and controller endpoint with a long friendly name","DualSense - office","DualSense - travel","DualSense Edge - guest","DualSense - spare","DualSense - virtual USB"];
+            let physical=names.iter().enumerate().map(|(i,name)|json!({
+                "id":format!("ds5-fixture-{i:03}"),"label":name,"bt":i!=3&&i!=8,"stable":true,"virtual_usb":i==8
+            })).collect::<Vec<_>>();
+            let pairs=names.iter().take(8).enumerate().map(|(i,name)|json!({
+                "name":name,"address":format!("01:02:03:04:05:{i:02X}"),"registered":false,"connected":false
+            })).collect::<Vec<_>>();
+            self.adv.device_roster=json!({"selected_device":"ds5-fixture-001","devices":physical});
+            self.sel="01:02:03:04:05:01".into();
+            self.status["devices"]=json!(pairs);
+        }
     }
     fn input_fixture(&mut self) {
         // Native renderer smoke; no real controller, bridge, audio, or profile.
@@ -537,7 +549,7 @@ impl App {
     }
     fn audio_command(&mut self,op:&str) {
         if self.smoke || self.adv.audio_pending {return;}
-        if op=="audio-start" && (!self.adv.haptic.valid(&self.adv.audio_status) || self.operation_busy() || self.emulation()!="none" ||
+        if op=="audio-start" && (self.hd_test_active() || !self.adv.haptic.valid(&self.adv.audio_status) || self.operation_busy() || self.emulation()!="none" ||
             (self.adv.haptic.mode=="rumble"&&(self.frame["online"]!=true||self.frame["writable"]!=true||self.selected_virtual_usb()))) {return;}
         if op=="audio-calibrate"&&(!self.adv.running()||self.adv.audio_status["adaptive"]!=true){return;}
         if op=="audio-config" && !self.adv.running(){return;}
@@ -667,19 +679,34 @@ impl App {
         self.emulation_pending=Some(mode.to_owned());
         self.send(json!({"op":"emulation","mode":mode,"dead":self.dead}));
     }
+    fn hd_test_active(&self)->bool {self.frame["hd_test"]["running"]==true}
+    fn hd_test_progress(&self)->String{
+        let test=&self.frame["hd_test"];
+        format!("{} {}/{}",i18n::tr("HD-пакеты:"),test["sent"].as_u64().unwrap_or(0),test["total"].as_u64().unwrap_or(0))
+    }
+    fn usb_audio_test_available(&self)->bool{
+        // The native audio probe can only safely pick a unique active Sony
+        // quad output. Also require its only possible physical owner to be
+        // the controller selected here, rather than a second BT controller.
+        let Some(id)=self.physical_selected()else{return false};
+        if self.frame["online"]!=true||self.frame["bt"]!=false||self.frame["device_id"]!=id||self.status["speaker"]!=true{return false;}
+        let mut wired=self.physical_devices().iter().filter(|d|d["bt"]==false||d["virtual_usb"]==true);
+        wired.next().is_some_and(|d|d["id"]==id)&&wired.next().is_none()
+    }
     fn audio(&mut self, speaker: bool) {
-        if self.audio_busy || self.operation_busy() || self.smoke || self.adv.running() {
+        if self.audio_busy || self.operation_busy() || self.smoke || self.adv.running() || self.hd_test_active() {
             return;
         }
+        if !self.usb_audio_test_available(){self.note("Для аудиотеста нужен один выбранный USB/vDS-контроллер.");return;}
         self.audio_busy = true;
         let gain=if speaker{self.adv.feedback_applied.speaker.unwrap_or(100)}else{self.adv.feedback_applied.hd_gain};
         let sender = self.reply.clone();
         thread::spawn(move || {
             let msg = match crate::audio::test_with_gain(speaker,gain) {
                 Ok(()) => if speaker {
-                    "Тест динамика завершён"
+                    "Сигнал динамика отправлен. Проверь звук."
                 } else {
-                    "Тест HD-вибрации завершён"
+                    "HD-сигнал отправлен. Проверь отдачу слева и справа."
                 }
                 .to_string(),
                 Err(e) => e,

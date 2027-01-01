@@ -244,3 +244,57 @@ extern "C" int32_t ks_ha_pump(void *handle,void *ctx,Push push,Pull pull,uint32_
         }i+=n;
     }*padding=count+pad;return step("Submit quad haptic buffer",s.render->ReleaseBuffer(count,0));
 }
+// Local synthetic probe: use the exact verified MMDevice endpoint, never the
+// default device or the name-only legacy Windows mixer. No capture or mic.
+extern "C" int32_t ks_hd_pcm_probe(const int16_t *pcm,uint32_t frames,int speaker) noexcept{
+    try{
+        if(!pcm||frames==0||frames>96000)return step("Invalid HD probe data",E_INVALIDARG);
+        CoScope com;CK("Initialize probe COM",com.hr);
+        ComPtr<IMMDeviceEnumerator> en;CK("Probe enumerator",CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&en)));
+        ComPtr<IMMDeviceCollection> devices;CK("List playback endpoints",en->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&devices));
+        UINT count=0;CK("Count playback endpoints",devices->GetCount(&count));
+        ComPtr<IMMDevice> target;
+        for(UINT i=0;i<count;i++){
+            ComPtr<IMMDevice> d;Description info;
+            if(SUCCEEDED(devices->Item(i,&d))&&SUCCEEDED(describe(d.Get(),info))&&info.pad&&info.quad){
+                if(target)return step("Multiple quad DualSense endpoints; keep only the selected controller audio route",E_INVALIDARG);
+                target=d;
+            }
+        }
+        if(!target)return step("No verified active four-channel DualSense playback endpoint (USB/vDS)",HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        ComPtr<IAudioClient> device;CK("Activate quad probe endpoint",target->Activate(__uuidof(IAudioClient),CLSCTX_INPROC_SERVER,nullptr,(void**)device.GetAddressOf()));
+        Format f;CK("Quad probe mix format",f.load(device.Get()));
+        if(!f.quad())return step("Probe output is not FL/FR/BL/BR quad",AUDCLNT_E_UNSUPPORTED_FORMAT);
+        CK("Initialize quad probe",device->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,300000,0,f.wave,nullptr));
+        struct Event{HANDLE h=CreateEventW(nullptr,FALSE,FALSE,nullptr);~Event(){if(h)CloseHandle(h);}} event;
+        if(!event.h)return step("Create probe event",HRESULT_FROM_WIN32(GetLastError()));
+        CK("Bind probe event",device->SetEventHandle(event.h));
+        ComPtr<IAudioRenderClient> render;CK("Get quad probe renderer",device->GetService(IID_PPV_ARGS(&render)));
+        UINT32 size=0;CK("Quad probe buffer size",device->GetBufferSize(&size));
+        const uint64_t total=(uint64_t(frames)*f.wave->nSamplesPerSec+47999)/48000;
+        uint64_t offset=0;
+        auto fill=[&](UINT32 n)->HRESULT{
+            if(!n)return S_OK;BYTE *p=nullptr;auto hr=render->GetBuffer(n,&p);if(FAILED(hr))return step("Get probe buffer",hr);
+            for(UINT32 i=0;i<n;i++,offset++){
+                BYTE *dst=p+size_t(i)*f.wave->nBlockAlign;std::memset(dst,0,f.wave->nBlockAlign);
+                const uint64_t pos=offset*48000/f.wave->nSamplesPerSec;
+                if(pos<frames){
+                    const unsigned first=speaker?0:2;
+                    for(unsigned k=first;k<first+2;k++)f.write(dst+k*f.bytes,float(pcm[pos*4+k])/32768.f);
+                }
+            }return step("Submit probe buffer",render->ReleaseBuffer(n,0));
+        };
+        CK("Prime probe",fill(UINT32(std::min<uint64_t>(size,total))));
+        struct Active{IAudioClient *c;bool on=false;~Active(){if(on)c->Stop();}} active{device.Get()};
+        CK("Start quad probe",device->Start());active.on=true;
+        const auto deadline=GetTickCount64()+5000;
+        for(;;){
+            if(GetTickCount64()>=deadline)return step("Quad probe timed out",HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+            if(WaitForSingleObject(event.h,40)==WAIT_FAILED)return step("Wait for probe event",HRESULT_FROM_WIN32(GetLastError()));
+            UINT32 pad=0;CK("Read probe padding",device->GetCurrentPadding(&pad));
+            if(pad>size)return step("Invalid probe buffer",E_UNEXPECTED);
+            if(offset>=total){if(!pad)return S_OK;continue;}
+            CK("Render probe",fill(UINT32(std::min<uint64_t>(size-pad,total-offset))));
+        }
+    }catch(...){return step("Quad probe",E_OUTOFMEMORY);}
+}

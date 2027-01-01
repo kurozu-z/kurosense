@@ -2,6 +2,15 @@
 //! persistence keys, profile names, raw device names and OS/provider diagnostics are not strings to rewrite.
 //! The English UI is the default. Keep the exact original text for unknown messages.
 const EXACT: &[(&str,&str)] = &[
+    ("HD probe needs direct writable Bluetooth with no emulation or audio-rumble stream.", "Для HD-теста нужен прямой Bluetooth с доступом записи, без эмуляции и вибрации от звука."),
+    ("HD test already running", "HD-тест уже выполняется"),
+    ("HD gain is zero; increase it and apply feedback settings first", "Увеличь силу HD-отдачи и примени настройки"),
+    ("HD probe started: left, right, then silence.", "HD-тест: слева, справа, затем тишина."),
+    ("No active controller for HD probe", "Нет активного геймпада для HD-теста"),
+    ("HD reports submitted. Feel left then right; vibration itself is not verified.", "HD-сигнал отправлен. Проверь отдачу слева, затем справа."),
+    ("HD test cancelled", "HD-тест отменён"),
+    ("HD test interrupted by disconnect", "HD-тест прерван отключением геймпада"),
+    ("Test gain is zero; increase it and apply settings first", "Сила теста равна нулю. Увеличь её и примени настройки."),
     ("Choose two different devices: the audio source and a quad-channel DualSense.", "Выбери два разных устройства: источник звука и четырёхканальный DualSense."),
     ("The device is unavailable. Refresh the output list.", "Устройство недоступно. Обнови список выходов."),
     ("Select one DualSense audio output in Windows.", "Нужен один аудиовыход DualSense в Windows"),

@@ -36,46 +36,41 @@ impl View<'_> {
         self.dot(x+w*z,y+26.,6.5,if enabled{WHITE}else{MUTE});
         old!=*value
     }
-    pub(super) fn select_row(&self,x:f32,y:f32,w:f32,label:&str,items:&[(String,String)],selected:&mut String,enabled:bool)->bool{
-        self.text(x,y,13.,label,MUTE);
-        let idx=items.iter().position(|(id,_)|id.as_str()==selected.as_str());
-        let name=idx.map(|i|items[i].1.as_str()).unwrap_or(if items.is_empty(){"Нет доступных устройств"}else{"Выбрать устройство"});
-        self.boxy(x,y+13.,w,40.,8.,tint(11));self.stroke(x,y+13.,w,40.,8.,tint(22));
-        let name=if idx.is_some(){std::borrow::Cow::Borrowed(name)}else{i18n::tr(name)};
-        self.raw_text(x+45.,y+33.,14.,self.fit_raw(w-103.,14.,name.as_ref()),if idx.is_some(){WHITE}else{MUTE});
-        let on=enabled&&!items.is_empty();
-        let mut next=idx;
-        if self.btn(x,y+13.,35.,"‹",false,on){next=Some(idx.map_or(items.len()-1,|i|(i+items.len()-1)%items.len()));}
-        if self.btn(x+w-35.,y+13.,35.,"›",false,on){next=Some(idx.map_or(0,|i|(i+1)%items.len()));}
-        if next!=idx {if let Some(i)=next{*selected=items[i].0.clone();return true;}}
-        false
-    }
-    // Real floating menu instead of cycling through endpoint names.
-    // Menu ownership is kept by egui; selection stores the stable endpoint ID only.
-    fn endpoint_dropdown(&self,key:&str,x:f32,y:f32,w:f32,label:&str,
+    // A single menu implementation for all choices. Each caller supplies its own
+    // stable key and item IDs; labels are display data and never drive selection.
+    pub(super) fn dropdown_row(&self,key:&str,x:f32,y:f32,w:f32,label:&str,
         items:&[(String,String)],selected:&mut String,enabled:bool,fixture_open:bool)->bool
     {
         self.text(x,y,13.,label,MUTE);
+        self.choice_dropdown(key,x,y+13.,w,label,items,selected,enabled,fixture_open,"Нет доступных устройств")
+    }
+    pub(super) fn close_dropdown(&self,key:&str){
+        Popup::close_id(self.ui.ctx(),Id::new(("kurosense-dropdown",key)).with("popup"));
+    }
+    pub(super) fn choice_dropdown(&self,key:&str,x:f32,top:f32,w:f32,label:&str,
+        items:&[(String,String)],selected:&mut String,enabled:bool,fixture_open:bool,empty_label:&str)->bool
+    {
         let idx=items.iter().position(|(id,_)|id.as_str()==selected.as_str());
-        let current=idx.map(|i|endpoint_label(items,i)).unwrap_or_else(||{
+        let current=idx.map(|i|choice_label(items,i)).unwrap_or_else(||{
             i18n::tr(if !selected.is_empty(){"Выбранное устройство недоступно"}
-            else if items.is_empty(){"Нет доступных устройств"}
+            else if items.is_empty(){empty_label}
             else{"Выбрать устройство"}).into_owned()
         });
         let enabled=enabled&&!items.is_empty();
-        let response=self.ui.interact(self.rect(x,y+13.,w,40.),Id::new(("audio-endpoint",key)),
+        let response=self.ui.interact(self.rect(x,top,w,40.),Id::new(("kurosense-dropdown",key)),
             if enabled{Sense::click()}else{Sense::hover()});
+        let response=if enabled{response.on_hover_cursor(CursorIcon::PointingHand)}else{response};
         let popup_id=Popup::default_response_id(&response);
         if !enabled{Popup::close_id(self.ui.ctx(),popup_id);}
         else if fixture_open&&!Popup::is_id_open(self.ui.ctx(),popup_id){Popup::open_id(self.ui.ctx(),popup_id);}
         let open=enabled&&(Popup::is_id_open(self.ui.ctx(),popup_id)||response.clicked());
         let hot=enabled&&(response.hovered()||response.has_focus());
-        self.boxy(x,y+13.,w,40.,8.,if open||hot{tint(20)}else{tint(11)});
-        self.stroke(x,y+13.,w,40.,8.,if open||hot{SOFT.gamma_multiply(0.65)}else{tint(27)});
+        self.boxy(x,top,w,40.,8.,if open||hot{tint(20)}else{tint(11)});
+        self.stroke(x,top,w,40.,8.,if open||hot{SOFT.gamma_multiply(0.65)}else{tint(27)});
         let shorten=self.fit_raw(w-59.,14.,&current);
-        self.raw_text(x+13.,y+33.,14.,shorten.clone(),if idx.is_some()&&enabled{WHITE}else{MUTE});
+        self.raw_text(x+13.,top+20.,14.,shorten.clone(),if idx.is_some()&&enabled{WHITE}else{MUTE});
         // Crisp chevron, not two previous/next arrow buttons.
-        let cy=y+33.;
+        let cy=top+20.;
         let cx=x+w-21.;
         let c=if enabled{if open||hot{SOFT}else{WHITE}}else{MUTE.gamma_multiply(0.65)};
         let dy=if open{-2.5}else{2.5};
@@ -108,13 +103,13 @@ impl View<'_> {
                 ui.spacing_mut().item_spacing.y=3.*k;
                 ui.label(RichText::new(format!("{}  ·  {}",i18n::tr(label),items.len())).color(MUTE).font(self.font(12.,false)));
                 egui::ScrollArea::vertical()
-                    .id_salt(("endpoint-items",key))
+                    .id_salt(("choice-items",key))
                     .max_height(228.*k)
                     .auto_shrink([false,true])
                     .show(ui,|ui|{
                         let row_width=ui.available_width().min(menu_width-10.*k);
                         for (i,(id,_)) in items.iter().enumerate(){
-                            let name=endpoint_label(items,i);
+                            let name=choice_label(items,i);
                             let is_selected=id.as_str()==selected.as_str();
                             let (rect,r)=ui.allocate_exact_size(vec2(row_width,37.*k),Sense::click());
                             let r=r.on_hover_cursor(CursorIcon::PointingHand);
@@ -174,11 +169,16 @@ fn list_items(value:&Value)->Vec<(String,String)> {
         (!id.is_empty()&&!name.is_empty()&&seen.insert(id.clone())).then_some((id,name))
     }).collect()
 }
-fn endpoint_label(items:&[(String,String)],index:usize)->String{
+fn choice_label(items:&[(String,String)],index:usize)->String{
     let(id,name)=&items[index];
     if items.iter().enumerate().any(|(i,(_,other))|i!=index&&other==name){
-        let suffix=id.chars().rev().take(7).collect::<Vec<_>>().into_iter().rev().collect::<String>();
-        format!("{name} · {suffix}")
+        let suffix=|id:&str|id.chars().rev().take(7).collect::<Vec<_>>().into_iter().rev().collect::<String>();
+        let short=suffix(id);
+        // Identical tail identifiers (e.g. same executable basename) must still
+        // be distinguishable, so show the full ID/path in that case.
+        let identity=if items.iter().enumerate().any(|(i,(other_id,other))|
+            i!=index&&other==name&&suffix(other_id)==short){id.as_str()}else{short.as_str()};
+        format!("{name} · {identity}")
     }else{name.clone()}
 }
 #[cfg(test)]
@@ -191,8 +191,13 @@ mod endpoint_tests{
             {"id":"endpoint-00001","name":"Duplicate"},{"id":"","name":"Invalid"},{"id":"other","name":"Other"}]));
         assert_eq!(items.len(),3);
         assert_eq!(items[0].0,"endpoint-00001");
-        assert_ne!(endpoint_label(&items,0),endpoint_label(&items,1));
-        assert_eq!(endpoint_label(&items,2),"Other");
+        assert_ne!(choice_label(&items,0),choice_label(&items,1));
+        assert_eq!(choice_label(&items,2),"Other");
+        let paths=vec![
+            (r"C:\Games\A\game.exe".into(),"game.exe".into()),
+            (r"D:\Other\game.exe".into(),"game.exe".into())];
+        assert_ne!(choice_label(&paths,0),choice_label(&paths,1));
+        assert!(choice_label(&paths,0).contains(r"C:\Games\A\game.exe"));
     }
 }
 impl App {
@@ -226,21 +231,21 @@ impl App {
         let sources=list_items(&st["sources"]);let targets=list_items(&st["targets"]);
         let mut mode=if self.adv.haptic.mode=="rumble"{1}else{0};
         if v.segment(274.,197.,327.,&["HD · USB/vDS","Моторы · USB/BT"],&mut mode,!running&&!pending){self.adv.haptic.mode=if mode==1{"rumble".into()}else{"hd".into()};}
-        v.endpoint_dropdown("source",274.,252.,327.,"Звук Windows (loopback)",&sources,&mut self.adv.haptic.source,!running&&free,preview_source);
+        v.dropdown_row("audio-source",274.,252.,327.,"Звук Windows (loopback)",&sources,&mut self.adv.haptic.source,!running&&free,preview_source);
         if mode==0{
-            v.endpoint_dropdown("target",274.,314.,327.,"4-канальный выход DualSense",&targets,&mut self.adv.haptic.target,!running&&free,preview_target);
+            v.dropdown_row("audio-target",274.,314.,327.,"4-канальный выход DualSense",&targets,&mut self.adv.haptic.target,!running&&free,preview_target);
         }else{
             // Switching to normal motors closes the unused HD endpoint menu.
-            Popup::close_id(v.ui.ctx(),Id::new(("audio-endpoint","target")).with("popup"));
+            v.close_dropdown("audio-target");
             v.text(274.,330.,14.,"Обычные моторы выбранного геймпада",WHITE);
             v.text(274.,352.,12.,"Этот режим — не HD-отдача.",MUTE);
         }
-        let ready=self.adv.haptic.valid(&st)&&!emulated&&free&&if mode==1{can&&!self.selected_virtual_usb()}else{true};
+        let ready=!self.hd_test_active()&&self.adv.haptic.valid(&st)&&!emulated&&free&&if mode==1{can&&!self.selected_virtual_usb()}else{true};
         if v.btn(274.,375.,155.,"Обновить список",false,!pending&&!running){self.audio_command("audio-list")}
         if v.btn(440.,375.,161.,if running{"Остановить"}else{"Запустить"},true,if running{!pending}else{ready}){
             self.audio_command(if running{"audio-stop"}else{"audio-start"});
         }
-        let status=if pending{"Ожидание…"}else if let Some(err)=st["error"].as_str().filter(|x|!x.is_empty()){err}
+        let status=if self.hd_test_active(){"HD-тест выполняется"}else if pending{"Ожидание…"}else if let Some(err)=st["error"].as_str().filter(|x|!x.is_empty()){err}
             else if running{"Захват активен"}else if emulated{"Останови эмуляцию перед отдачей"}
             else if sources.is_empty(){"Обнови список источников звука"}
             else if mode==0&&targets.is_empty(){"Нужен доступный 4-канальный выход USB/vDS"}
@@ -289,11 +294,18 @@ impl App {
         v.optional_gain(665.,225.,326.,"Тактильное касание",&mut self.adv.feedback.touch_strength,35);
         v.text(665.,316.,13.,"Короткий импульс обычного мотора при касании.",MUTE);
         v.text(665.,339.,12.,"Не HD-эффект. Приоритет вибрации игры сохраняется.",MUTE);
-        if v.btn(665.,377.,157.,"Вибрация",false,can&&!self.operation_busy()&&!self.adv.running()){self.send(json!({"op":"buzz"}));}
-        if v.btn(833.,377.,158.,"HD-тест",false,can&&!emulated&&!self.audio_busy&&!self.adv.running()&&(bt||self.status["speaker"]==true)){
+        let testing=self.hd_test_active();
+        let can_test=can&&!testing&&!self.operation_busy()&&!self.audio_busy&&!self.adv.running();
+        if v.btn(665.,377.,157.,"Вибрация",false,can_test){self.send(json!({"op":"buzz"}));}
+        if v.btn(833.,377.,158.,"HD-тест",false,can_test&&!emulated&&(bt||self.usb_audio_test_available())){
             if bt{self.send(json!({"op":"hd"}))}else{self.audio(false)}
         }
-        let ok=can&&!self.operation_busy()&&!self.adv.running();
+        if testing{
+            v.raw_text(665.,445.,12.,self.hd_test_progress(),GREEN);
+        }else if !bt&&self.status["speaker"]==true&&!self.usb_audio_test_available(){
+            v.text(665.,445.,12.,"Нужен один USB/vDS-контроллер",MUTE);
+        }
+        let ok=can&&!testing&&!self.operation_busy()&&!self.adv.running();
         if v.btn(665.,475.,326.,"Применить отдачу",true,ok){self.apply_feedback(self.adv.feedback)}
         if v.btn(665.,524.,326.,"Вернуть управление игре",false,ok){
             self.adv.feedback=Feedback::default();

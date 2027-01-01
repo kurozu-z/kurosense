@@ -21,7 +21,7 @@ KuroSense gives you a single place to configure a DualSense, inspect its input, 
 | Audio & haptics | Game profiles |
 | ![Audio-to-haptics controls](docs/screenshots/audio.png) | ![Named profiles and executable bindings](docs/screenshots/profiles.png) |
 
-See also [Adaptive triggers](docs/screenshots/triggers.png), [Settings](docs/screenshots/settings.png), and [Diagnostics](docs/screenshots/diagnostics.png).
+See also [Adaptive triggers](docs/screenshots/triggers.png), [Connection dropdown](docs/screenshots/connection.png), [Settings](docs/screenshots/settings.png), and [Diagnostics](docs/screenshots/diagnostics.png).
 
 *Screenshots are rendered by the application using controlled example data; they are not hardware performance measurements.*
 

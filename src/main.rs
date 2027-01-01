@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod audio;
+mod hd_test;
 mod fleet;
 mod feedback;
 mod telemetry;
@@ -108,7 +109,7 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
     let mut manual = false;
     let mut lighting = lighting::Lighting::default();
     let mut wanted:Option<xbox::Kind> = None;
-    let mut hd: Option<(Instant,u8)>=None;
+    let mut hd=hd_test::Test::default();
     let mut present=true;
     let mut disconnected:Option<Instant>=None;
     let mut feedback=feedback::Feedback::default();
@@ -164,14 +165,15 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                     sensors.center();
                 }
                 "exit"|"__absent"|"__endpoint" => {
-                    hd=None;
                     if let Some(d)=device.take(){
+                        hd.cancel(&mut seq,|b|d.send(b));
                         feedback.cancel_touch(d.writable && !ep.virtual_usb,|out|play(&d,&mut seq,out));
                         if changed || stop.is_some() || xbox.is_some() || audio_rumble.is_some() {
                             let _=play(&d,&mut seq,Output{fx:changed.then_some([Effect::default();2]),
                                 rumble:Some([0;2]),..Default::default()});
                         }
                     }
+                    hd.disconnected();
                     let keep=ep.stable && op!="exit";
                     if let Some(x)=xbox.as_mut(){if x.neutral().is_err() || !keep {xbox=None;wanted=None;}}
                     if op=="exit"{return;}
@@ -185,6 +187,7 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                     let mode=if op=="__vds-lock"{None}
                         else if op=="xbox"{(v["on"]==true).then_some(xbox::Kind::Xbox)}
                         else {match v["mode"].as_str(){Some("none")=>None,Some("xbox")=>Some(xbox::Kind::Xbox),Some("ds4")=>Some(xbox::Kind::Ds4),_=>continue}};
+                    if op=="__vds-lock" && hd.active(){hd.disconnected();}
                     if mode==wanted && xbox.as_ref().map(|x|x.kind)==mode{continue;}
                     if let Some(n)=v["dead"].as_u64(){dead=n.min(60) as u8;}
                     if mode.is_some() {
@@ -194,38 +197,35 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                             let _=p.send_event(json!({"note":m,"emulation_error":m,"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none")})); continue;}
                     }
                     if let Some(d)=&device {
-                        feedback.cancel_touch(d.writable && !ep.virtual_usb,|out|play(d,&mut seq,out));
+                        hd.cancel(&mut seq,|b|d.send(b));feedback.cancel_touch(d.writable && !ep.virtual_usb,|out|play(d,&mut seq,out));
                         if xbox.is_some() || stop.is_some() {let _=play(d,&mut seq,Output{rumble:Some([0;2]),..Default::default()});}
                     }
-                    hd=None;stop=None;xbox=None;wanted=mode;game_rumble=[0;2];audio_dirty=audio_rumble.is_some();
+                    hd.disconnected();stop=None;xbox=None;wanted=mode;game_rumble=[0;2];audio_dirty=audio_rumble.is_some();
                 }
                 "feedback-restore"=>{
                     if let Some(pref)=feedback::Preferences::parse(&v["feedback"]){feedback.set(pref);}
                     else{tell(&p,"Invalid feedback settings");}
                 }
-                "__audio-rumble"=>{if !ep.virtual_usb { let input=serde_json::from_value::<[u8;2]>(v["motors"].clone()).ok(); audio_dirty|=audio_rumble.map(|x|x.0)!=input; audio_rumble=input.map(|m|(m,Instant::now())); if audio_rumble.is_some() {if let Some(d)=&device{feedback.cancel_touch(d.writable,|o|play(d,&mut seq,o));}} }}
+                "__audio-rumble"=>{if !ep.virtual_usb && !hd.active() { let input=serde_json::from_value::<[u8;2]>(v["motors"].clone()).ok(); audio_dirty|=audio_rumble.map(|x|x.0)!=input; audio_rumble=input.map(|m|(m,Instant::now())); if audio_rumble.is_some() {if let Some(d)=&device{feedback.cancel_touch(d.writable,|o|play(d,&mut seq,o));}} }}
                 "idle-config"=>{idle_minutes=v["minutes"].as_u64().filter(|n|(1..=120).contains(n)).map(|n|n as u32);idle.reset();}
                 "dead" => dead = v["dead"].as_u64().unwrap_or(10).min(60) as u8,
                 "hd" => {
-                    if let Some(d) = &device {
-                        if !d.bt || xbox.is_some() || ep.virtual_usb {
-                            tell(&p, "Для HD-теста нужен прямой Bluetooth без Xbox");
+                    if let Some(d)=&device {
+                        if !d.bt || !d.writable || d.out<142 || xbox.is_some() || wanted.is_some() || ep.virtual_usb || audio_rumble.is_some() {
+                            tell(&p,"HD probe needs direct writable Bluetooth with no emulation or audio-rumble stream.");
                             continue;
                         }
-                        feedback.cancel_touch(d.writable, |o|play(d,&mut seq,o));
-                        let mut b = Output::default().packet(true, seq);
-                        seq = (seq + 1) & 15;
-                        b[4] = 0x62;
-                        let check = protocol::crc(0xa2, &b[..74]);
-                        b[74..].copy_from_slice(&check.to_le_bytes());
-                        match d.send(&mut b) {
-                            Ok(()) => {
-                                stop = None;
-                                hd = Some((Instant::now(), 0));
-                            }
-                            Err(e) => tell(&p, e),
+                        if hd.active(){tell(&p,"HD test already running");continue;}
+                        if feedback.hd_gain()==0{tell(&p,"HD gain is zero; increase it and apply feedback settings first");continue}
+                        feedback.cancel_touch(d.writable,|o|play(d,&mut seq,o));
+                        if stop.take().is_some(){
+                            if let Err(e)=play(d,&mut seq,Output{rumble:Some([0;2]),..Default::default()}){tell(&p,e);continue;}
                         }
-                    }
+                        match play(d,&mut seq,Output::default()).and_then(|_|hd.begin_hardware(Instant::now(),feedback.hd_gain())){
+                            Ok(())=>tell(&p,"HD probe started: left, right, then silence."),
+                            Err(e)=>tell(&p,e)
+                        }
+                    }else{tell(&p,"No active controller for HD probe");}
                 }
                 "lighting-restore" => {
                     if let Some(prefs) = lighting::Preferences::parse(&v["lighting"]) {
@@ -254,9 +254,8 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                     }
                 }
                 "fx" | "reset" | "buzz" => {
-                    hd = None;
                     if let Some(d) = &device {
-                        feedback.cancel_touch(d.writable && !ep.virtual_usb, |o|play(d,&mut seq,o));
+                        hd.cancel(&mut seq,|b|d.send(b));feedback.cancel_touch(d.writable && !ep.virtual_usb, |o|play(d,&mut seq,o));
                         let mut out = Output::default();
                         match op {
                             "fx" => {
@@ -304,39 +303,29 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                 },
             );
         }
-        if let Some((start, i)) = hd {
-            if start.elapsed() >= Duration::from_micros(i as u64 * 10667) {
-                let mut b = protocol::hd_frame_with_gain(seq,i,feedback.hd_gain());
-                seq = (seq + 1) & 15;
-                match d.send(&mut b) {
-                    Ok(()) if i < 79 => hd = Some((start, i + 1)),
-                    Ok(()) => {
-                        hd = None; audio_dirty=audio_rumble.is_some();
-                        tell(&p, "HD-тест завершён — слева, затем справа")
-                    }
-                    Err(e) => {
-                        hd = None;
-                        tell(&p, e)
-                    }
-                }
+        if let Some(result)=hd.tick(Instant::now(),&mut seq,|b|d.send(b)){
+            audio_dirty=audio_rumble.is_some();
+            match result {
+                Ok(())=>tell(&p,"HD reports submitted. Feel left then right; vibration itself is not verified."),
+                Err(e)=>tell(&p,e)
             }
         }
         // KS_DEVICE_TICK: per-device auxiliary output/app services.
         if audio_rumble.is_some_and(|(_,t)|t.elapsed()>Duration::from_millis(180)){audio_rumble=None;audio_dirty=true;}
-        if audio_dirty && d.writable && !ep.virtual_usb && hd.is_none() && stop.is_none() {
+        if audio_dirty && d.writable && !ep.virtual_usb && !hd.active() && stop.is_none() {
             let a=audio_rumble.map(|x|x.0).unwrap_or([0;2]); let mixed=[a[0].max(game_rumble[0]),a[1].max(game_rumble[1])];
             if let Err(e)=play(d,&mut seq,Output{rumble:Some(feedback.rumble(mixed)),..Default::default()}){tell(&p,e);} audio_dirty=false;
         }
-        let touch_ready=d.writable&&!ep.virtual_usb && xbox.is_none() && wanted.is_none() && hd.is_none() && stop.is_none() && audio_rumble.is_none();
+        let touch_ready=d.writable&&!ep.virtual_usb && xbox.is_none() && wanted.is_none() && !hd.active() && stop.is_none() && audio_rumble.is_none();
         feedback.touch_tick(touch_ready,clock.elapsed(),contacts,|out|play(d,&mut seq,out));
         let mut buf = [0u8; 1024];
-        let r = d.h.transfer(&d.ev, &mut buf, false, 0, 25);
+        let r = d.h.transfer(&d.ev, &mut buf, false, 0, hd.input_timeout_ms(Instant::now()));
         now = Instant::now();
         let frame = match r {
             Ok(n) => protocol::decode(&buf[..n], d.bt),
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => None,
             Err(_) => {
-                hd=None;device=None;stop=None;contacts=[None;2];
+                hd.disconnected();device=None;stop=None;contacts=[None;2];
                 if let Some(x)=xbox.as_mut(){if x.neutral().is_err() || !ep.stable{xbox=None;wanted=None;}}
                 disconnected.get_or_insert(now);scan=now+Duration::from_millis(250);
                 let _=p.send_event(json!({"online":false,"xb":xbox.as_ref().is_some_and(|x|x.kind==xbox::Kind::Xbox),"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none"),"error":"Controller disconnected"}));
@@ -346,12 +335,12 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
         if let Some(s) = frame {
             disconnected=None;meter.record(now);contacts=s.touches;
             idle.observe(&s,now);
-            let idle_supported=ep.bt&&ep.stable&&!ep.virtual_usb&&xbox.is_none()&&wanted.is_none()&&hd.is_none()&&stop.is_none()&&audio_rumble.is_none();
+            let idle_supported=ep.bt&&ep.stable&&!ep.virtual_usb&&xbox.is_none()&&wanted.is_none()&&!hd.active()&&stop.is_none()&&audio_rumble.is_none();
             if idle.take_timeout(now,idle_minutes,idle_supported) { match io::disconnect_idle_bluetooth(&ep,d) { Ok(())=>{ device=None;scan=Instant::now()+Duration::from_secs(2);idle.reset(); let _=p.send_event(json!({"online":false,"error":"Bluetooth disconnected after idle","xb":false,"emulation":"none"})); continue; }, Err(e)=>tell(&p,format!("Idle disconnect: {e}")) } }
             // Do not update while HID is read-only or a timed haptics test is in
             // progress. Game mode (both overrides absent) generates no packets.
-            lighting.apply_frame(d.writable && hd.is_none(),s.battery,clock.elapsed(), |out| play(d, &mut seq, out));
-            feedback.apply_pending(d.writable && hd.is_none(),!d.bt,|out|play(d,&mut seq,out));
+            lighting.apply_frame(d.writable && !hd.active(),s.battery,clock.elapsed(), |out| play(d, &mut seq, out));
+            feedback.apply_pending(d.writable && !hd.active(),!d.bt,|out|play(d,&mut seq,out));
             let dt = now.duration_since(seen).as_secs_f32();
             let stick_readout = stick_digits.sample(s.axes, dt);
             // Basic Bluetooth report 0x01 has controls only, no inertial samples.
@@ -391,12 +380,12 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                 let readout = sensors
                     .latest()
                     .map(|v| json!({"gyro":v.gyro, "accel":v.accel}));
-                let _=p.send_event(json!({"online":true,"bt":d.bt,"edge":d.edge,"writable":d.writable,"state":s.ui(),"pose":pose.0,"motion_readout":readout,"stick_readout":stick_readout,"telemetry":measurement,"xb":xbox.as_ref().is_some_and(|x|x.kind==xbox::Kind::Xbox),"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none"),"feedback":feedback.desired().ui(),"feedback_sent":feedback.sent().ui(),"feedback_pending":feedback.pending(),"feedback_error":feedback.error(),"manual":manual,"lighting":lighting.desired().ui(),"lighting_sent":lighting.sent().ui(),"lighting_pending":lighting.pending(),"lighting_error":lighting.error()}));
+                let _=p.send_event(json!({"online":true,"bt":d.bt,"edge":d.edge,"writable":d.writable,"state":s.ui(),"pose":pose.0,"motion_readout":readout,"stick_readout":stick_readout,"telemetry":measurement,"xb":xbox.as_ref().is_some_and(|x|x.kind==xbox::Kind::Xbox),"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none"),"feedback":feedback.desired().ui(),"feedback_sent":feedback.sent().ui(),"feedback_pending":feedback.pending(),"hd_test":hd.state(),"feedback_error":feedback.error(),"manual":manual,"lighting":lighting.desired().ui(),"lighting_sent":lighting.sent().ui(),"lighting_pending":lighting.pending(),"lighting_error":lighting.error()}));
                 last = now
             }
         } else if now.duration_since(seen) > Duration::from_secs(2) {
             if let Some(x)=xbox.as_mut(){if x.neutral().is_err() || !ep.stable {xbox=None;wanted=None;}}
-            disconnected.get_or_insert(now);hd=None;device=None;stop=None;contacts=[None;2];scan=now+Duration::from_millis(250);
+            disconnected.get_or_insert(now);hd.disconnected();device=None;stop=None;contacts=[None;2];scan=now+Duration::from_millis(250);
             let _=p.send_event(json!({"online":false,"xb":false,"error":"Нет данных HID. Проверь подключение или HidHide."}));
         }
     }
@@ -449,26 +438,21 @@ fn probe(usb: bool) -> Result<String, String> {
     }
     Ok(log)
 }
-fn test_hd() -> Result<String, String> {
-    let d = io::Pad::open()?;
-    if !d.bt {
-        return Err("Bluetooth only".into());
-    }
-    let mut b = Output::default().packet(true, 0);
-    b[4] = 0x62;
-    let check = protocol::crc(0xa2, &b[..74]);
-    b[74..].copy_from_slice(&check.to_le_bytes());
-    d.send(&mut b)?;
-    let start = Instant::now();
-    for i in 0u8..80 {
-        let deadline = start + Duration::from_micros(i as u64 * 10667);
-        while Instant::now() < deadline {
-            let mut raw = [0; 1024];
-            let _ = d.h.transfer(&d.ev, &mut raw, false, 0, 4);
+fn test_hd() -> Result<String,String>{
+    let d=io::Pad::open()?;
+    if !d.bt || !d.writable || d.out<142{return Err("Direct writable Bluetooth only".into())}
+    // Explicit CLI probe shares exactly the interactive scheduler. It does not
+    // claim physical actuator response from HID write success.
+    let mut seq=0;
+    play(&d,&mut seq,Output::default())?;
+    let mut test=hd_test::Test::default();let start=Instant::now();
+    test.begin_hardware(start,100)?;
+    loop {
+        if let Some(result)=test.tick(Instant::now(),&mut seq,|b|d.send(b)){
+            result?;return Ok(format!("{}/{} report writes in {:?}; physical vibration unverified",hd_test::TOTAL,hd_test::TOTAL,start.elapsed()))
         }
-        d.send(&mut protocol::hd_frame((i + 1) & 15, i))?;
+        let mut raw=[0;1024];let _=d.h.transfer(&d.ev,&mut raw,false,0,test.input_timeout_ms(Instant::now()));
     }
-    Ok(format!("80/80 writes in {:?}", start.elapsed()))
 }
 fn main() {
     let args: Vec<_> = std::env::args().collect();

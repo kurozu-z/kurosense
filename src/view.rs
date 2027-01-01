@@ -529,20 +529,20 @@ impl App {
             MUTE,
         );
         v.text(663., 531., 14., "HD-тест проходит слева направо.", MUTE);
-        v.text(
-            663.,
-            554.,
-            13.,
-            if !bt && self.status["speaker"] == true {
+        let running=self.hd_test_active();
+        let can_test=can&&!running&&!self.operation_busy()&&!self.adv.running()&&!self.audio_busy;
+        if running{
+            v.raw_text(663.,554.,13.,self.hd_test_progress(),GREEN);
+        }else{
+            v.text(663.,554.,13.,if !bt&&self.usb_audio_test_available(){
                 "Через 4-канальный выход DualSense"
-            } else if bt && !xb {
+            }else if !bt&&self.status["speaker"]==true{
+                "Нужен один USB/vDS-контроллер"
+            }else if bt&&!xb{
                 "Доступен по прямому Bluetooth"
-            } else {
-                "Для HD-теста выбери прямой Bluetooth"
-            },
-            SOFT,
-        );
-        if v.btn(663., 589., 157., "Вибрация", false, can) {
+            }else{"Для HD-теста нужен прямой Bluetooth"},SOFT);
+        }
+        if v.btn(663., 589., 157., "Вибрация", false, can_test) {
             self.send(json!({"op":"buzz"}))
         }
         if v.btn(
@@ -551,7 +551,7 @@ impl App {
             159.,
             "HD-тест",
             false,
-            can && !xb && (bt || self.status["speaker"] == true) && !self.audio_busy,
+            can_test && !xb && (bt || self.usb_audio_test_available()),
         ) {
             if !bt {
                 self.audio(false);
@@ -658,7 +658,8 @@ impl App {
             Some((id,name))
         }).collect();
         let mut selected=self.physical_selected().unwrap_or("").to_owned();
-        if v.select_row(274.,157.,490.,"Активное устройство",&roster,&mut selected,free){self.select_physical(&selected);}
+        let preview_physical=self.advanced_smoke&&self.shot==6&&std::env::args().any(|a|a=="--smoke-dropdown-physical");
+        if v.dropdown_row("physical-controller",274.,157.,490.,"Активное устройство",&roster,&mut selected,free,preview_physical){self.select_physical(&selected);}
         v.end(990.,129.,13.,format!("Найдено: {}",roster.len()),MUTE);
         if v.btn(787.,170.,203.,"Переподключить HID",false,free&&!emulated){self.send(json!({"op":"rescan","usb":self.active()}));}
         v.glass(250.,255.,765.,204.);
@@ -670,8 +671,9 @@ impl App {
         let line=if !inst{"Нужны vDS и USB/IP, чтобы игра видела настоящий DualSense."}else if active{"Виртуальный DualSense доступен; нативные эффекты остаются у игры."}else{"Подключай виртуальный USB только к выбранному Bluetooth-геймпаду."};
         v.text(274.,318.,14.,line,MUTE);
         let mut bridge_sel=self.sel.clone();
+        let preview_vds=self.advanced_smoke&&self.shot==6&&std::env::args().any(|a|a=="--smoke-dropdown-vds");
         let items:Vec<(String,String)>=self.devices().iter().filter_map(|d|Some((d["address"].as_str()?.to_owned(),d["name"].as_str().unwrap_or("DualSense").to_owned()))).collect();
-        if v.select_row(274.,343.,430.,"Сопряжение vDS",&items,&mut bridge_sel,free&&!emulated){self.sel=bridge_sel;}
+        if v.dropdown_row("vds-pairing",274.,343.,430.,"Сопряжение vDS",&items,&mut bridge_sel,free&&!emulated,preview_vds){self.sel=bridge_sel;}
         if v.btn(720.,356.,123.,"Обновить",false,free){self.refresh("list","")}
         if !inst {
             if v.btn(852.,356.,138.,"Скачать vDS",true,!self.smoke){v.ui.ctx().open_url(OpenUrl::new_tab(bridge::RELEASE));}
@@ -682,7 +684,7 @@ impl App {
         if v.btn(274.,407.,170.,"Звук Windows",false,!self.smoke){
             let _=std::process::Command::new(r"C:\Windows\explorer.exe").arg("ms-settings:sound").spawn();
         }
-        if v.btn(454.,407.,187.,"Тест динамика",false,free&&self.status["speaker"]==true&&self.status["usb"]==true){self.audio(true);}
+        if v.btn(454.,407.,187.,"Тест динамика",false,free&&!self.hd_test_active()&&self.usb_audio_test_available()){self.audio(true);}
         v.glass(250.,473.,765.,180.);
         v.text(274.,500.,19.,"Режим контроллера",WHITE);
         let selected_mode=self.emulation().to_owned();

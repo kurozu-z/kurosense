@@ -1,6 +1,14 @@
 // Additional UI labels; view and backend messages are maintained separately.
 pub(super) fn translate(s:&str)->Option<String>{
     let exact=match s {
+        "Привязанные игры" => "Bound games",
+        "HD-пакеты:" => "HD packets:",
+        "Для HD-теста нужен прямой Bluetooth" => "Direct Bluetooth required for the HD test",
+        "HD-тест выполняется" => "HD test in progress",
+        "Нужен один USB/vDS-контроллер" => "One USB/vDS controller required",
+        "Для аудиотеста нужен один выбранный USB/vDS-контроллер." => "Select a single USB/vDS controller for the audio test.",
+        "Сигнал динамика отправлен. Проверь звук." => "Speaker signal sent. Check the sound.",
+        "HD-сигнал отправлен. Проверь отдачу слева и справа." => "HD signal sent. Check left and right haptics.",
         "Гонки" => "Racing",
         "Экшен" => "Action",
         "Динамики Windows (тест)" => "Windows speakers (test)",

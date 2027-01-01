@@ -70,15 +70,26 @@ impl App{
         if v.btn(665.,363.,159.,"Привязать игру",false,write&&!path.is_empty()){
             if self.profile_edit(|s|s.bind_game(&id,std::path::Path::new(&path))).is_some(){self.rt.profiles.game_path.clear();}
         }
-        let games=self.rt.profiles.store.get(&id).map(|p|p.games.clone()).unwrap_or_default();
+        let mut games=self.rt.profiles.store.get(&id).map(|p|p.games.clone()).unwrap_or_default();
+        let preview_games=self.advanced_smoke&&self.shot==4&&std::env::args().any(|a|a=="--smoke-dropdown-games");
+        if preview_games{
+            games=[r"C:\Games\A\game.exe",r"D:\Other\game.exe",r"C:\Games\Racing\Racing-Windows-Shipping.exe",
+                r"D:\Games\Adventure\AdventureGame.exe",r"C:\Games\Action\Action.exe",
+                r"C:\Games\Flight\FlightSimulator.exe",r"C:\Games\LongTitle\A-game-with-a-very-long-executable-display-name-testing-the-dropdown.exe",
+                r"D:\Games\Demo\demo.exe"].into_iter().map(str::to_owned).collect();
+        }
         let index=self.rt.profiles.game_offset.min(games.len().saturating_sub(1));
         if v.btn(834.,363.,157.,"Убрать привязку",false,write&&!games.is_empty()){
             if let Some(g)=games.get(index){self.profile_edit(|s|s.unbind_game(&id,g));}
         }
-        let game=games.get(index).map(|p|p.rsplit(['\\','/']).next().unwrap_or(p.as_str())).unwrap_or("Нет привязок");
-                let game=if games.is_empty(){i18n::tr(game)}else{std::borrow::Cow::Borrowed(game)};
-        v.raw_text(665.,423.,13.,v.fit_raw(220.,13.,game.as_ref()),MUTE);
-        if v.btn(912.,402.,79.,"Дальше",false,games.len()>1){self.rt.profiles.game_offset=(index+1)%games.len();}
+        let game_items=games.iter().map(|path|{
+            let name=path.rsplit(['\\','/']).next().unwrap_or(path.as_str()).to_owned();
+            (path.clone(),name)
+        }).collect::<Vec<_>>();
+        let mut game=games.get(index).cloned().unwrap_or_default();
+        if v.choice_dropdown("bound-games",665.,409.,326.,"Привязанные игры",&game_items,&mut game,!games.is_empty(),preview_games,"Нет привязок"){
+            if let Some(i)=games.iter().position(|p|p==&game){self.rt.profiles.game_offset=i;}
+        }
         v.line(665.,454.,991.,454.,1.,tint(22));
         v.text(665.,477.,18.,"Для контроллера",WHITE);
         let stable=self.selected_stable_id();

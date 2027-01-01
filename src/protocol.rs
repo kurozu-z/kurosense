@@ -498,19 +498,28 @@ pub fn hd_frame(seq: u8, index: u8) -> Vec<u8> {
 }
 /// Attenuates only the existing local stereo HD test samples.
 pub fn hd_frame_with_gain(seq: u8, index: u8, gain: u8) -> Vec<u8> {
+    hd_probe_packet(seq, index, Some(index), gain)
+}
+/// Report payload verified against independent DualSense BT 0x32 implementations.
+/// The sample index is separate from the per-stream counter so prime/drain
+/// silence still advances the counter. The control block has four reserved
+/// bytes, then a 64-ms-class buffer for resilience, then the stream counter.
+pub fn hd_probe_packet(seq: u8, counter: u8, index: Option<u8>, gain: u8) -> Vec<u8> {
     let mut b = vec![0u8; 142];
     b[0] = 0x32;
-    b[1] = seq << 4;
-    b[2..13].copy_from_slice(&[0x91, 7, 0xfe, 16, 16, 16, 16, 16, index, 0x92, 0x40]);
-    let local = index % 40;
-    if local < 34 {
-        for j in 0..32 {
-            let t = (local as usize * 32 + j) as f32 / 3000.;
-            let wave = (t * std::f32::consts::TAU * (96. + 100. * t)).sin();
-            let env = (t * std::f32::consts::PI / 0.363).sin().max(0.);
-            let sample = (wave * env * 78.) as i8 as i16;
-            let scaled = sample.signum() * ((sample.abs() * gain.min(100) as i16 + 50) / 100);
-            b[13 + 2 * j + (index / 40).min(1) as usize] = scaled as i8 as u8;
+    b[1] = (seq & 15) << 4;
+    b[2..13].copy_from_slice(&[0x91, 7, 0xfe, 0, 0, 0, 0, 0x40, counter, 0x92, 0x40]);
+    if let Some(index) = index.filter(|i| *i < 80) {
+        let local = index % 40;
+        if local < 34 {
+            for j in 0..32 {
+                let t = (local as usize * 32 + j) as f32 / 3000.;
+                let wave = (t * std::f32::consts::TAU * (96. + 100. * t)).sin();
+                let env = (t * std::f32::consts::PI / 0.363).sin().max(0.);
+                let sample = (wave * env * 78.) as i8 as i16;
+                let scaled = sample.signum() * ((sample.abs() * gain.min(100) as i16 + 50) / 100);
+                b[13 + 2 * j + (index / 40).min(1) as usize] = scaled as i8 as u8;
+            }
         }
     }
     let sum = crc(0xa2, &b[..138]);
@@ -520,6 +529,10 @@ pub fn hd_frame_with_gain(seq: u8, index: u8, gain: u8) -> Vec<u8> {
 #[test]
 fn stereo() {
     let a = hd_frame(1, 15);
+    assert_eq!(
+        &a[..13],
+        &[0x32, 0x10, 0x91, 7, 0xfe, 0, 0, 0, 0, 0x40, 15, 0x92, 0x40]
+    );
     let b = hd_frame(1, 55);
     assert!(a[13..77].chunks_exact(2).all(|x| x[1] == 0));
     assert!(b[13..77].chunks_exact(2).all(|x| x[0] == 0));
