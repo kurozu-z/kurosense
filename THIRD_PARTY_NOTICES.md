@@ -1,6 +1,6 @@
 # Third-party notices
 
-Dependency inventory for KuroSense 0.4.2, Windows x64 MSVC. This includes the 130 resolved Cargo packages for this target, including build-time dependencies for completeness. The license expressions are the upstream package metadata, not a new license for KuroSense.
+Dependency inventory for KuroSense 0.4.5, Windows x64 MSVC. This includes the 130 resolved Cargo packages for this target, including build-time dependencies for completeness. The license expressions are the upstream package metadata, not a new license for KuroSense.
 Original license and notice texts are provided in the linked files in `licenses/`. Byte-identical files are deduplicated. The egui/eframe, clipboard-win, profiling and gl-rs license texts that were absent from their crate archives are from the pinned upstream revisions below. This inventory documents upstream terms; it does not grant a project-wide license for the application's own source.
 
 ## Embedded artwork and runtime

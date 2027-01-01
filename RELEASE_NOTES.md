@@ -1,6 +1,6 @@
 ## KuroSense — first public release
 
-A native Windows x64 controller manager for DualSense, built in Rust.
+A native Windows x64 controller manager for DualSense, built in Rust. This first public release is version 0.4.5.
 
 ### Highlights
 
@@ -21,7 +21,7 @@ A native Windows x64 controller manager for DualSense, built in Rust.
 
 ### Download
 
-Extract the Windows x64 ZIP and launch **KuroSense.exe**. You do not need an additional driver for direct standard HID access. For virtual USB or ViGEm emulation, install the corresponding external driver from its official project release. See the README for setup and mode switching.
+Extract `KuroSense-0.4.5-Windows-x64.zip` and launch **KuroSense.exe**. A SHA-256 checksum file is included as a separate release asset. The executable is not code-signed. You do not need an additional driver for direct standard HID access. For virtual USB or ViGEm emulation, install the corresponding external driver from its official project release. See the README for setup and mode switching.
 
 ### Important limitations
 
