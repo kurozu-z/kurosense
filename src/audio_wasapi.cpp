@@ -246,20 +246,84 @@ extern "C" int32_t ks_ha_pump(void *handle,void *ctx,Push push,Pull pull,uint32_
 }
 // Local synthetic probe: use the exact verified MMDevice endpoint, never the
 // default device or the name-only legacy Windows mixer. No capture or mic.
-extern "C" int32_t ks_hd_pcm_probe(const int16_t *pcm,uint32_t frames,int speaker) noexcept{
+// A friendly name or a globally unique-looking endpoint is not the selected
+// device. Match its live physical Sony USB parent/container, including vDS.
+struct ProbeOwner { std::wstring usb; GUID container{}; };
+static ProbeOwner probe_owner(std::wstring id) {
+    ProbeOwner owner;
+    if(id.empty())return owner;
+    DEVINST dn{}; if(CM_Locate_DevNodeW(&dn,id.data(),CM_LOCATE_DEVNODE_NORMAL)!=CR_SUCCESS)return owner;
+    for(unsigned hop=0;hop<16;hop++){
+        wchar_t name[MAX_DEVICE_ID_LEN+1]{};
+        if(CM_Get_Device_IDW(dn,name,MAX_DEVICE_ID_LEN,0)==CR_SUCCESS && sony_id(name)){
+            std::wstring upper=name;
+            std::transform(upper.begin(),upper.end(),upper.begin(),[](wchar_t c){return std::towupper(c);});
+            const auto end=upper.find(L'\\',4); // only inspect hardware ID, not USB serial
+            if(upper.substr(0,end).find(L"&MI_")==std::wstring::npos){
+                owner.usb=upper;
+                static const DEVPROPKEY key={{0x8c7ed206,0x3f8a,0x4827,{0xb3,0xab,0xae,0x9e,0x1f,0xae,0xfc,0x6c}},2};
+                GUID container{}; DEVPROPTYPE type=0; ULONG len=sizeof(container);
+                if(CM_Get_DevNode_PropertyW(dn,&key,&type,reinterpret_cast<BYTE*>(&container),&len,0)==CR_SUCCESS &&
+                   type==DEVPROP_TYPE_GUID && len==sizeof(container))owner.container=container;
+                break;
+            }
+        }
+        DEVINST next{};if(CM_Get_Parent(&next,dn,0)!=CR_SUCCESS||next==dn)break;dn=next;
+    }
+    return owner;
+}
+static ProbeOwner probe_hid_owner(const wchar_t *hid){
+    std::wstring s=hid; const auto end=s.find(L"#{");
+    if(s.rfind(L"\\\\?\\",0)!=0||end==std::wstring::npos||end<=4)return {};
+    s=s.substr(4,end-4);std::replace(s.begin(),s.end(),L'#',L'\\');
+    return probe_owner(s);
+}
+// Pure predicate shared by the live Windows lookup and simulated topology tests.
+// A contradictory parent is stronger evidence than a shared container.
+extern "C" int ks_probe_owner_match(const wchar_t *selected,const wchar_t *candidate,
+                                    const GUID *expected,const GUID *found) noexcept {
+    if(!selected||!*selected)return 0;
+    if(candidate&&*candidate)return std::wcscmp(selected,candidate)==0;
+    static const GUID system_container={0,0,0,{0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff}};
+    return expected&&found&&*expected!=GUID_NULL&&*expected!=system_container&&*expected==*found;
+}
+static bool same_probe_owner(IMMDevice *device,const Description &desc,const ProbeOwner &owner) {
+    if(owner.usb.empty())return false;
+    auto ancestor=probe_owner(L"SWD\\MMDEVAPI\\"+desc.id);
+    if(!ancestor.usb.empty())return ks_probe_owner_match(owner.usb.c_str(),ancestor.usb.c_str(),nullptr,nullptr)!=0;
+    ComPtr<IPropertyStore> ps;if(FAILED(device->OpenPropertyStore(STGM_READ,&ps)))return false;
+    ancestor=probe_owner(prop(ps.Get(),PKEY_Device_InstanceId));
+    if(!ancestor.usb.empty())return ks_probe_owner_match(owner.usb.c_str(),ancestor.usb.c_str(),nullptr,nullptr)!=0;
+    PROPVARIANT v{};const auto hr=ps->GetValue(PKEY_Device_ContainerId,&v);
+    const bool same=SUCCEEDED(hr)&&v.vt==VT_CLSID&&ks_probe_owner_match(owner.usb.c_str(),nullptr,&owner.container,v.puuid)!=0;
+    PropVariantClear(&v);return same;
+}
+extern "C" int32_t ks_hd_pcm_probe(const int16_t *pcm,uint32_t frames,int speaker,const wchar_t *hid_path) noexcept{
     try{
         if(!pcm||frames==0||frames>96000)return step("Invalid HD probe data",E_INVALIDARG);
         CoScope com;CK("Initialize probe COM",com.hr);
         ComPtr<IMMDeviceEnumerator> en;CK("Probe enumerator",CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&en)));
-        ComPtr<IMMDeviceCollection> devices;CK("List playback endpoints",en->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&devices));
-        UINT count=0;CK("Count playback endpoints",devices->GetCount(&count));
+        // USBIP may already be attached while Windows is still publishing the
+        // AudioEndpoint collection. Retry only discovery, before any samples.
+        const auto timeout=GetTickCount64()+(hid_path?1800:0);
         ComPtr<IMMDevice> target;
-        for(UINT i=0;i<count;i++){
-            ComPtr<IMMDevice> d;Description info;
-            if(SUCCEEDED(devices->Item(i,&d))&&SUCCEEDED(describe(d.Get(),info))&&info.pad&&info.quad){
-                if(target)return step("Multiple quad DualSense endpoints; keep only the selected controller audio route",E_INVALIDARG);
-                target=d;
+        const ProbeOwner initial=hid_path?probe_hid_owner(hid_path):ProbeOwner{};
+        if(hid_path&&initial.usb.empty())return step("Selected USB controller is unavailable",HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        for(;;){
+            if(hid_path&&probe_hid_owner(hid_path).usb!=initial.usb)
+                return step("Selected USB controller changed",HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED));
+            ComPtr<IMMDeviceCollection> devices;CK("List playback endpoints",en->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&devices));
+            UINT count=0;CK("Count playback endpoints",devices->GetCount(&count));
+            for(UINT i=0;i<count;i++){
+                ComPtr<IMMDevice> d;Description info;
+                if(SUCCEEDED(devices->Item(i,&d))&&SUCCEEDED(describe(d.Get(),info))&&info.pad&&info.quad&&
+                   (!hid_path||same_probe_owner(d.Get(),info,initial))){
+                    if(target)return step("Ambiguous quad output for USB controller",E_INVALIDARG);
+                    target=d;
+                }
             }
+            if(target||GetTickCount64()>=timeout)break;
+            Sleep(150);
         }
         if(!target)return step("No verified active four-channel DualSense playback endpoint (USB/vDS)",HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
         ComPtr<IAudioClient> device;CK("Activate quad probe endpoint",target->Activate(__uuidof(IAudioClient),CLSCTX_INPROC_SERVER,nullptr,(void**)device.GetAddressOf()));

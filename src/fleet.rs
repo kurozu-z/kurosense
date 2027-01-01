@@ -87,7 +87,7 @@ pub(super) fn worker(rx:mpsc::Receiver<Value>,p:Proxy) {
     loop {
         let now=Instant::now();
         if running && now>=next {
-            next=now+Duration::from_millis(550);
+            next=now+Duration::from_millis(if lanes.is_empty(){1000}else{550});
             let paths=io::pads();
             let live:HashSet<&str>=paths.iter().map(|(s,_)|s.as_str()).collect();
             cache.retain(|k,_|live.contains(k.as_str()));

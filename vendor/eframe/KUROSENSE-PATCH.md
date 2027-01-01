@@ -1,0 +1,1 @@
+Upstream: eframe 0.33.3 (egui), crates.io. Dual MIT/Apache-2.0. The only source modification is in src/native/run.rs. On Windows a hidden window cannot rely on paint invalidation to wake the UI. Post one WM_PAINT for each due background update, park until an event or deadline, and leave visible windows on the upstream path.

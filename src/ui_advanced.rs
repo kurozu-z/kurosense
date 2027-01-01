@@ -295,9 +295,10 @@ impl App {
         v.text(665.,316.,13.,"Короткий импульс обычного мотора при касании.",MUTE);
         v.text(665.,339.,12.,"Не HD-эффект. Приоритет вибрации игры сохраняется.",MUTE);
         let testing=self.hd_test_active();
-        let can_test=can&&!testing&&!self.operation_busy()&&!self.audio_busy&&!self.adv.running();
+        let test_idle=!testing&&!self.operation_busy()&&!self.audio_busy&&!self.adv.running();
+        let can_test=can&&test_idle;
         if v.btn(665.,377.,157.,"Вибрация",false,can_test){self.send(json!({"op":"buzz"}));}
-        if v.btn(833.,377.,158.,"HD-тест",false,can_test&&!emulated&&(bt||self.usb_audio_test_available())){
+        if v.btn(833.,377.,158.,"HD-тест",false,test_idle&&!emulated&&(if bt{can}else{self.usb_audio_test_available()})){
             if bt{self.send(json!({"op":"hd"}))}else{self.audio(false)}
         }
         if testing{

@@ -1,18 +1,20 @@
-## KuroSense 0.4.6 — Game mod discovery
+## KuroSense 0.4.8 - Tray idle and USB HD reliability
 
-- New **Mods** page: browse a live external community catalog by game, name and feature; sort by recently added, updated or name.
-- Separate mod details with creator credit, source links and on-demand artwork; explicit indication that KuroSense compatibility is unverified.
-- Fetches only when opened or refreshed; bounded local cache and visible-cover loading, with no automatic installation, launching or executing mods.
-- English and Russian UI; native desktop rendering, keyboard-accessible dropdowns and small-window layout.
+- Fixed a native Windows event-loop busy spin while the app is hidden or minimized to the tray. Visible rendering remains on the normal path.
+- Reduced idle background refreshes when no controller is connected.
+- Improved USB/vDS HD and speaker test endpoint discovery after restart: revalidate the selected controller, wait briefly for its verified quad audio endpoint, and warm up the stream. No automatic USB detach/reattach or fallback to an unrelated audio device.
+- Preserves profiles, language, settings, and the read-only Mods catalog from 0.4.6.
 
-Catalog source: [DSX-Mods by Paliverse](https://github.com/Paliverse/DSX-Mods). The software does not bundle, redistribute or mirror the catalog entries, artworks or mods. This release does **not** implement the DSX UDP or named-pipe mod protocol and does not claim that listed mods work with KuroSense.
+### Verification
 
-### Download and verification
+123 automated tests passed; three opt-in hardware/network tests were skipped. On one Windows 11 PC, three short isolated tray-idle samples with no controller connected measured 0.00–0.04% total CPU, compared with 8.09% on the previous build; restoring the tray window succeeded in all three runs. Results depend on the system. Physical HD feedback and every controller/game combination have not been independently verified.
 
-Extract KuroSense-0.4.6-Windows-x64.zip, close older instances including the system tray, and open KuroSense.exe. Your configuration is preserved. Windows x64 binary is unsigned. A separate SHA-256 file is provided. 120 unit tests passed; one opt-in live, read-only catalog test validated 41 records, 30 cover references, and the SHA-256 of a sample JPEG. UI smoke tests covered two languages and minimum-size windows on synthetic catalog data. Hardware and game-specific mod behavior are not verified in this release.
+### Update
+
+Close the previous version, including its tray icon. Extract **KuroSense-0.4.8-Windows-x64.zip**, then run KuroSense.exe. Existing profiles and settings remain. The executable is unsigned and no drivers are bundled. Verify the ZIP using the accompanying SHA-256 file.
 
 ### Русский
 
-Добавлена вкладка «Моды»: поиск, фильтры, сортировка, новые/обновлённые записи, подробные карточки и ссылки на оригинальные страницы. Каталог загружается по HTTPS, обложки только по необходимости. Это каталог для просмотра, не мод-сервер DSX; работа модов с KuroSense пока не подтверждена. Установка модов автоматически не выполняется. Закрой старый экземпляр программы и запусти новый EXE. Настройки сохраняются.
+Исправлена высокая загрузка процессора при сворачивании в трей без геймпада. Улучшен поиск аудиоустройства HD после перезапуска с подключённым USB/vDS, без автоматического переподключения. Настройки и профили сохраняются. Физическая HD-отдача зависит от устройства и не проверялась независимо.
 
 [Russian README](README.ru.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)

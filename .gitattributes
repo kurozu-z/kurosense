@@ -2,3 +2,5 @@
 licenses/** -text linguist-vendored=true
 assets/** linguist-vendored=true
 docs/** linguist-documentation=true
+
+vendor/** linguist-vendored=true

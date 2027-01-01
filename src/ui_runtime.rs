@@ -201,7 +201,7 @@ impl App {
         match result{Ok(s)=>{self.rt.autorun=Some(s);self.note("Настройка автозапуска обновлена");},Err(e)=>self.note(e)}
     }
     fn hide_to_tray(&mut self,ctx:&Context)->bool{
-        if self.smoke{return false;}
+        if self.smoke&&!self.tray_smoke{return false;}
         if self.rt.tray.as_ref().is_some_and(|t|t.hide()){
             self.rt.hidden=true;
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));true
@@ -212,7 +212,7 @@ impl App {
         self.rt.tray_exit=true;ctx.send_viewport_cmd(ViewportCommand::Close)
     }
     pub(super) fn runtime_tick(&mut self,ctx:&Context,frame:&eframe::Frame){
-        if self.smoke{return;}
+        if self.smoke&&!self.tray_smoke{return;}
         let current=self.physical_selected().map(str::to_owned);
         if current!=self.rt.profiles.last_device||self.rt.profiles.pending&&self.guarded_profile_ready()||self.rt.last_profile_tick.elapsed()>=Duration::from_millis(250){
             self.rt.last_profile_tick=Instant::now();

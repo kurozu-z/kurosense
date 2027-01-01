@@ -386,7 +386,7 @@ fn approved_brand_icon_is_valid_rgba() {
     assert!(icon.rgba.chunks_exact(4).any(|p|p[3]==255));
 }
 pub fn launch() -> eframe::Result<()> {
-    let test = std::env::args().any(|a| matches!(a.as_str(), "--smoke" | "--smoke-connection" | "--smoke-input" | "--smoke-advanced" | "--smoke-ru" | "--smoke-idle" | "--smoke-idle-baseline" | "--smoke-mods"));
+    let test = std::env::args().any(|a| matches!(a.as_str(), "--smoke" | "--smoke-connection" | "--smoke-input" | "--smoke-advanced" | "--smoke-ru" | "--smoke-idle" | "--smoke-idle-baseline" | "--smoke-tray-idle" | "--smoke-mods"));
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("KuroSense")
@@ -440,6 +440,8 @@ struct App {
     rt: RuntimeUi,
     language: Language,
     cadence: UiCadence,
+    tray_smoke: bool,
+    tray_smoke_hidden_ticks: u32,
     idle_smoke: bool,
     idle_baseline: bool,
     idle_frames: u64,
@@ -486,7 +488,8 @@ impl App {
         let advanced_smoke=std::env::args().any(|a|a=="--smoke-advanced");
         let mods_smoke=std::env::args().any(|a|a=="--smoke-mods");
         let idle_baseline=std::env::args().any(|a|a=="--smoke-idle-baseline");
-        let idle_smoke=idle_baseline||std::env::args().any(|a|a=="--smoke-idle");
+        let tray_smoke=std::env::args().any(|a|a=="--smoke-tray-idle");
+        let idle_smoke=tray_smoke||idle_baseline||std::env::args().any(|a|a=="--smoke-idle");
         let isolated = smoke;
         let prefs: Value = if isolated { Value::Null } else {
             fs::read(dir().join("profiles.json")).ok()
@@ -536,6 +539,8 @@ impl App {
             rt: RuntimeUi::new(ctx,smoke,&prefs),
             language,
             cadence:UiCadence::default(),
+            tray_smoke,
+            tray_smoke_hidden_ticks:0,
             idle_smoke,
             idle_baseline,
             idle_frames:0,
@@ -549,6 +554,7 @@ impl App {
             sent: false,
             paused: false,
         };
+        if tray_smoke { app.rt.prefs.minimize_to_tray=true; }
         if connection_smoke&&std::env::args().any(|a|a=="--smoke-emulation"){
             app.emulation_fixture();
         }else if connection_smoke {
@@ -559,7 +565,7 @@ impl App {
                 "virtualUsb":true,"usb":true,"speaker":false,"devices":[
                     {"name":"DualSense","address":app.sel,"registered":true,"connected":true}
                 ]});
-        } else if input_smoke||idle_smoke {
+        } else if input_smoke||(idle_smoke&&!tray_smoke) {
             app.input_fixture();
         } else if advanced_smoke {
             app.advanced_fixture();
@@ -939,7 +945,7 @@ impl App {
         // quad output. Also require its only possible physical owner to be
         // the controller selected here, rather than a second BT controller.
         let Some(id)=self.physical_selected()else{return false};
-        if self.frame["online"]!=true||self.frame["bt"]!=false||self.frame["device_id"]!=id||self.status["speaker"]!=true{return false;}
+        if self.frame["online"]!=true||self.frame["bt"]!=false||self.frame["device_id"]!=id{return false;}
         let mut wired=self.physical_devices().iter().filter(|d|d["bt"]==false||d["virtual_usb"]==true);
         wired.next().is_some_and(|d|d["id"]==id)&&wired.next().is_none()
     }
@@ -948,11 +954,12 @@ impl App {
             return;
         }
         if !self.usb_audio_test_available(){self.note("Для аудиотеста нужен один выбранный USB/vDS-контроллер.");return;}
+        let Some(id)=self.physical_selected().map(str::to_owned) else{return};
         self.audio_busy = true;
         let gain=if speaker{self.adv.feedback_applied.speaker.unwrap_or(100)}else{self.adv.feedback_applied.hd_gain};
         let sender = self.reply.clone();
         thread::spawn(move || {
-            let msg = match crate::audio::test_with_gain(speaker,gain) {
+            let msg = match crate::audio::test_selected(speaker,gain,&id) {
                 Ok(()) => if speaker {
                     "Сигнал динамика отправлен. Проверь звук."
                 } else {
@@ -1062,7 +1069,7 @@ impl App {
         self.expire_operations();
         if !self.operation_busy() && self.gate.mode == PollMode::Idle
             && self.poll.elapsed()
-                > Duration::from_secs(if self.page == 2 || self.attached() {
+                > Duration::from_secs(if self.hidden_for_render() && self.physical_selected().is_none() && !self.attached() {30} else if self.page == 2 || self.attached() {
                     3
                 } else {
                     8
@@ -1092,6 +1099,7 @@ impl eframe::App for App {
         if self.idle_smoke&&self.last.elapsed()>=Duration::from_secs(8){
             if !self.sent{
                 let _=fs::write("idle-render-report.json",json!({"baseline":self.idle_baseline,"frames":self.idle_frames,
+                    "hidden_ticks":self.tray_smoke_hidden_ticks,"hidden_at_exit":self.hidden_for_render(),
                     "elapsed_ms":self.last.elapsed().as_millis() as u64}).to_string());
                 self.sent=true;
             }
@@ -1139,9 +1147,10 @@ impl eframe::App for App {
         }
         // A minimized or tray-hidden window still processes actor, auto-profile and
         // tray events above, but no longer constructs controller meshes or UI shapes.
-        let hidden=!self.smoke&&(self.hidden_for_render()||ctx.input(|i|i.viewport().minimized==Some(true)));
+        let hidden=(!self.smoke||self.tray_smoke)&&(self.hidden_for_render()||ctx.input(|i|i.viewport().minimized==Some(true)));
         if hidden{
-            ctx.request_repaint_after(Duration::from_millis(if self.rt.voice.is_some(){80}else{450}));
+            if self.tray_smoke {self.tray_smoke_hidden_ticks+=1;}
+            ctx.request_repaint_after(Duration::from_millis(if self.rt.voice.is_some(){80}else if self.physical_selected().is_some()||self.operation_busy(){450}else{1000}));
             return;
         }
         let now=Instant::now();

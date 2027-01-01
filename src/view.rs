@@ -544,7 +544,8 @@ impl App {
         );
         v.text(663., 531., 14., "HD-тест проходит слева направо.", MUTE);
         let running=self.hd_test_active();
-        let can_test=can&&!running&&!self.operation_busy()&&!self.adv.running()&&!self.audio_busy;
+        let test_idle=!running&&!self.operation_busy()&&!self.adv.running()&&!self.audio_busy;
+        let can_test=can&&test_idle;
         if running{
             v.raw_text(663.,554.,13.,self.hd_test_progress(),GREEN);
         }else{
@@ -565,7 +566,7 @@ impl App {
             159.,
             "HD-тест",
             false,
-            can_test && !xb && (bt || self.usb_audio_test_available()),
+            test_idle && !xb && (if bt {can} else {self.usb_audio_test_available()}),
         ) {
             if !bt {
                 self.audio(false);
