@@ -1,0 +1,27 @@
+## KuroSense — first public release
+
+A native Windows x64 controller manager for DualSense, built in Rust.
+
+### Highlights
+
+- English-first desktop interface with a Russian language option.
+- Controller dashboard, two-contact touchpad visualization and smoothed 3D motion diagnostics.
+- Independent adaptive-trigger, vibration, audio-feedback, RGB and player-light controls.
+- Audio-to-haptics with a selected playback source, conditional four-channel HD output, standard HID rumble, EQ, intensity and software buffer controls.
+- Native USB/Bluetooth, optional virtual USB via vDS and optional Xbox 360 / DualShock 4 emulation via ViGEmBus.
+- Named and controller-specific profiles with optional exact-EXE game switching.
+- Optional Windows startup, tray behavior, verified native Bluetooth idle disconnect and local voice commands.
+- Stable connection controls during background status refreshes.
+- Adaptive repaint and background update pacing intended to reduce needless idle work, plus protection against starting a second app instance. CPU savings have not yet been independently measured.
+
+### Download
+
+Extract the Windows x64 ZIP and launch **KuroSense.exe**. You do not need an additional driver for direct standard HID access. For virtual USB or ViGEm emulation, install the corresponding external driver from its official project release. See the README for setup and mode switching.
+
+### Important limitations
+
+HD audio output requires an active, verified Sony four-channel endpoint. Bluetooth rumble is not native HD haptics. Compatibility with every game, controller firmware, Windows version and simultaneous physical-controller setup is not guaranteed. Device-specific feedback behavior and real end-to-end latency are not established by synthetic tests. Idle disconnect is limited to verified supported native Bluetooth transport.
+
+The release uses the attributed CC BY 4.0 DualSense model by AHarmlessPotato. Upstream dependencies retain their licenses; see the included notices.
+
+**Русский:** [README.ru.md](https://github.com/kurozu-z/kurosense/blob/main/README.ru.md).

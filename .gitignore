@@ -1,0 +1,16 @@
+/target/
+/KuroSense-test/
+/KuroSense-*.txt
+/KuroSense-*.json
+/*.log
+/*.tmp
+/*.exe
+/*.zip
+/sense-*.png
+/input-*.png
+/connection-*.png
+/advanced-*.png
+/.idea/
+/.vscode/
+/.env
+/.env.*

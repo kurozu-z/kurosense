@@ -1,0 +1,6 @@
+Playstation 5 Dualsense
+Model by AHarmlessPotato: https://sketchfab.com/AHarmlessPotato
+Original model: https://sketchfab.com/3d-models/playstation-5-dualsense-878c1f882808477ab81c2fe86d5a3936
+Creative Commons Attribution 4.0 International (CC BY 4.0): https://creativecommons.org/licenses/by/4.0/
+Changes in KuroSense: repacked mesh attributes, transformed axes, resized the original material textures and adapted lighting for the motion viewport. All 111,676 source triangles are preserved.
+No endorsement by the model author, Sony or PlayStation is implied.

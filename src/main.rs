@@ -1,0 +1,524 @@
+#![windows_subsystem = "windows"]
+mod audio;
+mod fleet;
+mod feedback;
+mod telemetry;
+mod profiles;
+mod lifecycle;
+mod voice;
+use fleet::worker;
+mod bridge;
+mod io;
+mod i18n;
+mod instance;
+mod lighting;
+mod motion;
+mod pad;
+mod protocol;
+mod sensor_filter;
+mod ui;
+mod xbox;
+use protocol::{Effect, Output};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+fn dir() -> PathBuf {
+    if std::env::args().any(|a| a.starts_with("--smoke")) {
+        return std::env::current_dir().unwrap().join("KuroSense-test");
+    }
+
+    let p = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("KuroSense");
+    let _ = fs::create_dir_all(&p);
+    p
+}
+fn diag() -> String {
+    let mut s = format!(
+        "KuroSense {}\nViGEmBus: {}\nvDS: {}\nHID targets: {}\n",
+        env!("CARGO_PKG_VERSION"),
+        xbox::installed(),
+        bridge::ctl().exists(),
+        io::pads().len()
+    );
+    match io::Pad::open() {
+        Ok(d) => {
+            s += &format!(
+                "BT={} writable={} output={} edge={}\n",
+                d.bt, d.writable, d.out, d.edge
+            );
+            let mut b = [0; 1024];
+            let mut valid = 0;
+            for _ in 0..32 {
+                if let Ok(n) = d.h.transfer(&d.ev, &mut b, false, 0, 150) {
+                    if protocol::decode(&b[..n], d.bt).is_some() {
+                        valid += 1
+                    }
+                } else {
+                    break;
+                }
+            }
+            s += &format!("valid reports: {valid}/32, report ID: {}", b[0])
+        }
+        Err(e) => s += &e,
+    }
+    s
+}
+#[derive(Clone)]
+struct Proxy(mpsc::Sender<Value>);
+impl Proxy {
+    fn send_event(&self, v: Value) -> Result<(), mpsc::SendError<Value>> {
+        self.0.send(v)
+    }
+}
+fn tell(proxy: &Proxy, s: impl ToString) {
+    let _ = proxy.send_event(json!({"note":s.to_string()}));
+}
+fn fx(v: &Value) -> Effect {
+    let n = |i: usize| v[i].as_u64().unwrap_or(0).min(255) as u8;
+    Effect {
+        kind: n(0),
+        start: n(1),
+        force: n(2),
+        hz: n(3),
+    }
+}
+fn play(d: &io::Pad, seq: &mut u8, out: Output) -> Result<(), String> {
+    let mut b = out.packet(d.bt, *seq);
+    *seq = (*seq + 1) & 15;
+    d.send(&mut b)
+}
+fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
+    let mut device: Option<io::Pad> = None;
+    let mut xbox: Option<xbox::Xbox> = None;
+    let mut dead = 10u8;
+    let mut now = Instant::now();
+    let mut scan = now;
+    let mut seen = now;
+    let mut pose = motion::Pose::default();
+    let mut sensors = sensor_filter::Readout::default();
+    let mut stick_digits = sensor_filter::StickReadout::default();
+    let mut last = now;
+    let mut seq = 0;
+    let mut stop: Option<Instant> = None;
+    let mut changed = false;
+    let mut manual = false;
+    let mut lighting = lighting::Lighting::default();
+    let mut wanted:Option<xbox::Kind> = None;
+    let mut hd: Option<(Instant,u8)>=None;
+    let mut present=true;
+    let mut disconnected:Option<Instant>=None;
+    let mut feedback=feedback::Feedback::default();
+    let mut contacts=[None;2];
+    let clock=Instant::now();
+    let mut meter=telemetry::ReportMeter::default();
+    let mut measurement=Value::Null;
+    let mut next_measurement=Instant::now();
+    let mut audio_rumble:Option<([u8;2],Instant)>=None; let mut audio_dirty=false; let mut game_rumble=[0u8;2]; let mut idle=lifecycle::IdleTracker::default(); let mut idle_minutes:Option<u32>=None; let mut sig=telemetry::ClassicSignalProbe::default();
+    loop {
+        if disconnected.is_some_and(|t| t.elapsed()>=Duration::from_secs(5)) && (xbox.is_some() || wanted.is_some()){
+            xbox=None;wanted=None;
+            let _=p.send_event(json!({"online":false,"xb":false,"emulation":"none","error":"Virtual target released after reconnect timeout"}));
+        }
+        if device.is_none() && Instant::now() >= scan && present {
+            scan = Instant::now() + Duration::from_millis(1300);
+            match io::Pad::verified(&ep) {
+                Ok(d) => {
+                    seen = Instant::now();
+                    pose = motion::Pose::default();
+                    sensors = sensor_filter::Readout::default();
+                    stick_digits = sensor_filter::StickReadout::default();
+                    device = Some(d);
+                    lighting.connection_changed();
+                    feedback.connection_changed();contacts=[None;2];idle.reset();audio_rumble=None;audio_dirty=false;game_rumble=[0;2];
+                    meter=Default::default();measurement=Value::Null;next_measurement=Instant::now();
+                    seq = 0;
+                    changed = false;
+                    manual = false;
+                    stop = None;
+                }
+                Err(e) => {
+                    let _=p.send_event(json!({"online":false,"error":e,"vigem":xbox::installed(),"vds":bridge::ctl().is_file(),"xb":false}));
+                }
+            }
+        }
+        if let Some(kind)=wanted.filter(|_|device.is_some() && xbox.is_none() && !ep.virtual_usb && disconnected.is_none()){
+            match xbox::Xbox::connect_kind(kind) {
+                Ok(x)=>{xbox=Some(x);tell(&p,format!("{} connected",kind.name()));}
+                Err(e)=>{wanted=None;let m=format!("{}: {e}",kind.name());let _=p.send_event(json!({"emulation_error":m,"note":m,"emulation":"none","xb":false}));}
+            }
+        }
+        let cmd = if device.is_none() {
+            rx.recv_timeout(Duration::from_millis(100)).ok()
+        } else {
+            rx.try_recv().ok()
+        };
+        if let Some(v) = cmd {
+            let op = v["op"].as_str().unwrap_or("");
+            match op {
+                "center" => {
+                    pose = motion::Pose::default();
+                    sensors.center();
+                }
+                "exit"|"__absent"|"__endpoint" => {
+                    hd=None;
+                    if let Some(d)=device.take(){
+                        feedback.cancel_touch(d.writable && !ep.virtual_usb,|out|play(&d,&mut seq,out));
+                        if changed || stop.is_some() || xbox.is_some() || audio_rumble.is_some() {
+                            let _=play(&d,&mut seq,Output{fx:changed.then_some([Effect::default();2]),
+                                rumble:Some([0;2]),..Default::default()});
+                        }
+                    }
+                    let keep=ep.stable && op!="exit";
+                    if let Some(x)=xbox.as_mut(){if x.neutral().is_err() || !keep {xbox=None;wanted=None;}}
+                    if op=="exit"{return;}
+                    disconnected.get_or_insert_with(Instant::now);
+                    present=op=="__endpoint";
+                    if present { if let Some(path)=v["path"].as_str(){ep.path=path.into();ep.bt=v["bt"]==true;} }
+                    changed=false;manual=false;stop=None;scan=Instant::now();contacts=[None;2];audio_rumble=None;audio_dirty=false;game_rumble=[0;2];
+                    let _=p.send_event(json!({"online":false,"xb":xbox.as_ref().is_some_and(|x|x.kind==xbox::Kind::Xbox),"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none"),"error":"Waiting for controller"}));
+                }
+                "xbox" | "emulation" | "__vds-lock" => {
+                    let mode=if op=="__vds-lock"{None}
+                        else if op=="xbox"{(v["on"]==true).then_some(xbox::Kind::Xbox)}
+                        else {match v["mode"].as_str(){Some("none")=>None,Some("xbox")=>Some(xbox::Kind::Xbox),Some("ds4")=>Some(xbox::Kind::Ds4),_=>continue}};
+                    if mode==wanted && xbox.as_ref().map(|x|x.kind)==mode{continue;}
+                    if let Some(n)=v["dead"].as_u64(){dead=n.min(60) as u8;}
+                    if mode.is_some() {
+                        // Also gate non-UI/voice callers. Never detach or hide anything implicitly.
+                        let allowed=!ep.virtual_usb && device.is_some() && bridge::run("list","").ok().is_some_and(|h|io::vigem_allowed(&ep,&h));
+                        if !allowed {let m="Virtual target unavailable: check ViGEmBus and detach active vDS routing first.";
+                            let _=p.send_event(json!({"note":m,"emulation_error":m,"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none")})); continue;}
+                    }
+                    if let Some(d)=&device {
+                        feedback.cancel_touch(d.writable && !ep.virtual_usb,|out|play(d,&mut seq,out));
+                        if xbox.is_some() || stop.is_some() {let _=play(d,&mut seq,Output{rumble:Some([0;2]),..Default::default()});}
+                    }
+                    hd=None;stop=None;xbox=None;wanted=mode;game_rumble=[0;2];audio_dirty=audio_rumble.is_some();
+                }
+                "feedback-restore"=>{
+                    if let Some(pref)=feedback::Preferences::parse(&v["feedback"]){feedback.set(pref);}
+                    else{tell(&p,"Invalid feedback settings");}
+                }
+                "__audio-rumble"=>{if !ep.virtual_usb { let input=serde_json::from_value::<[u8;2]>(v["motors"].clone()).ok(); audio_dirty|=audio_rumble.map(|x|x.0)!=input; audio_rumble=input.map(|m|(m,Instant::now())); if audio_rumble.is_some() {if let Some(d)=&device{feedback.cancel_touch(d.writable,|o|play(d,&mut seq,o));}} }}
+                "idle-config"=>{idle_minutes=v["minutes"].as_u64().filter(|n|(1..=120).contains(n)).map(|n|n as u32);idle.reset();}
+                "dead" => dead = v["dead"].as_u64().unwrap_or(10).min(60) as u8,
+                "hd" => {
+                    if let Some(d) = &device {
+                        if !d.bt || xbox.is_some() || ep.virtual_usb {
+                            tell(&p, "Для HD-теста нужен прямой Bluetooth без Xbox");
+                            continue;
+                        }
+                        feedback.cancel_touch(d.writable, |o|play(d,&mut seq,o));
+                        let mut b = Output::default().packet(true, seq);
+                        seq = (seq + 1) & 15;
+                        b[4] = 0x62;
+                        let check = protocol::crc(0xa2, &b[..74]);
+                        b[74..].copy_from_slice(&check.to_le_bytes());
+                        match d.send(&mut b) {
+                            Ok(()) => {
+                                stop = None;
+                                hd = Some((Instant::now(), 0));
+                            }
+                            Err(e) => tell(&p, e),
+                        }
+                    }
+                }
+                "lighting-restore" => {
+                    if let Some(prefs) = lighting::Preferences::parse(&v["lighting"]) {
+                        lighting.set(prefs);
+                    } else {
+                        tell(&p, "Неверные параметры подсветки");
+                    }
+                }
+                "lights-game" => {
+                    lighting.set(lighting::Preferences::default());
+                }
+                "color" => {
+                    // Legacy command changes the RGB channel only.
+                    if let Some(n) = v["hex"].as_str().filter(|s| s.len() == 6)
+                        .and_then(|s| u32::from_str_radix(s, 16).ok()) {
+                        let mut prefs = lighting.desired();
+                        prefs.rgb = Some([(n >> 16) as u8, (n >> 8) as u8, n as u8]);
+                        lighting.set(prefs);
+                    }
+                }
+                "player-leds" => {
+                    if let Some(mask) = v["mask"].as_u64().filter(|&n| n <= 31) {
+                        let mut prefs = lighting.desired();
+                        prefs.players = Some(mask as u8);
+                        lighting.set(prefs);
+                    }
+                }
+                "fx" | "reset" | "buzz" => {
+                    hd = None;
+                    if let Some(d) = &device {
+                        feedback.cancel_touch(d.writable && !ep.virtual_usb, |o|play(d,&mut seq,o));
+                        let mut out = Output::default();
+                        match op {
+                            "fx" => {
+                                out.fx = Some([fx(&v["left"]), fx(&v["right"])]);
+                                changed = true;
+                                manual = true
+                            }
+                            "reset" => {
+                                out.fx = Some([Effect::default(); 2]);
+                                out.rumble = Some([0; 2]);
+                                stop = None;
+                                manual = false
+                            }
+                            "buzz" => {
+                                out.rumble = Some(feedback.rumble([115, 80]));
+                                stop = Some(Instant::now() + Duration::from_millis(350))
+                            }
+                            _ => continue,
+                        }
+                        match play(d, &mut seq, out) {
+                            Ok(()) => {
+                                if op == "reset" {
+                                    changed = false
+                                }
+                                tell(&p, "Команда отправлена")
+                            }
+                            Err(e) => tell(&p, e),
+                        }
+                    } else {
+                        tell(&p, "Нет активного геймпада")
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(d) = device.as_ref() else { continue };
+        if stop.is_some_and(|t| Instant::now() >= t) {
+            stop = None; audio_dirty=audio_rumble.is_some()||game_rumble!=[0;2];
+            let _ = play(
+                d,
+                &mut seq,
+                Output {
+                    rumble: Some([0; 2]),
+                    ..Default::default()
+                },
+            );
+        }
+        if let Some((start, i)) = hd {
+            if start.elapsed() >= Duration::from_micros(i as u64 * 10667) {
+                let mut b = protocol::hd_frame_with_gain(seq,i,feedback.hd_gain());
+                seq = (seq + 1) & 15;
+                match d.send(&mut b) {
+                    Ok(()) if i < 79 => hd = Some((start, i + 1)),
+                    Ok(()) => {
+                        hd = None; audio_dirty=audio_rumble.is_some();
+                        tell(&p, "HD-тест завершён — слева, затем справа")
+                    }
+                    Err(e) => {
+                        hd = None;
+                        tell(&p, e)
+                    }
+                }
+            }
+        }
+        // KS_DEVICE_TICK: per-device auxiliary output/app services.
+        if audio_rumble.is_some_and(|(_,t)|t.elapsed()>Duration::from_millis(180)){audio_rumble=None;audio_dirty=true;}
+        if audio_dirty && d.writable && !ep.virtual_usb && hd.is_none() && stop.is_none() {
+            let a=audio_rumble.map(|x|x.0).unwrap_or([0;2]); let mixed=[a[0].max(game_rumble[0]),a[1].max(game_rumble[1])];
+            if let Err(e)=play(d,&mut seq,Output{rumble:Some(feedback.rumble(mixed)),..Default::default()}){tell(&p,e);} audio_dirty=false;
+        }
+        let touch_ready=d.writable&&!ep.virtual_usb && xbox.is_none() && wanted.is_none() && hd.is_none() && stop.is_none() && audio_rumble.is_none();
+        feedback.touch_tick(touch_ready,clock.elapsed(),contacts,|out|play(d,&mut seq,out));
+        let mut buf = [0u8; 1024];
+        let r = d.h.transfer(&d.ev, &mut buf, false, 0, 25);
+        now = Instant::now();
+        let frame = match r {
+            Ok(n) => protocol::decode(&buf[..n], d.bt),
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => None,
+            Err(_) => {
+                hd=None;device=None;stop=None;contacts=[None;2];
+                if let Some(x)=xbox.as_mut(){if x.neutral().is_err() || !ep.stable{xbox=None;wanted=None;}}
+                disconnected.get_or_insert(now);scan=now+Duration::from_millis(250);
+                let _=p.send_event(json!({"online":false,"xb":xbox.as_ref().is_some_and(|x|x.kind==xbox::Kind::Xbox),"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none"),"error":"Controller disconnected"}));
+                continue;
+            }
+        };
+        if let Some(s) = frame {
+            disconnected=None;meter.record(now);contacts=s.touches;
+            idle.observe(&s,now);
+            let idle_supported=ep.bt&&ep.stable&&!ep.virtual_usb&&xbox.is_none()&&wanted.is_none()&&hd.is_none()&&stop.is_none()&&audio_rumble.is_none();
+            if idle.take_timeout(now,idle_minutes,idle_supported) { match io::disconnect_idle_bluetooth(&ep,d) { Ok(())=>{ device=None;scan=Instant::now()+Duration::from_secs(2);idle.reset(); let _=p.send_event(json!({"online":false,"error":"Bluetooth disconnected after idle","xb":false,"emulation":"none"})); continue; }, Err(e)=>tell(&p,format!("Idle disconnect: {e}")) } }
+            // Do not update while HID is read-only or a timed haptics test is in
+            // progress. Game mode (both overrides absent) generates no packets.
+            lighting.apply_frame(d.writable && hd.is_none(),s.battery,clock.elapsed(), |out| play(d, &mut seq, out));
+            feedback.apply_pending(d.writable && hd.is_none(),!d.bt,|out|play(d,&mut seq,out));
+            let dt = now.duration_since(seen).as_secs_f32();
+            let stick_readout = stick_digits.sample(s.axes, dt);
+            // Basic Bluetooth report 0x01 has controls only, no inertial samples.
+            if d.bt && buf[0] == 1 {
+                sensors = sensor_filter::Readout::default();
+            } else {
+                let rate = sensors.sample(s.gyro, s.accel, dt);
+                pose.step(rate, dt);
+            }
+            seen = now;
+            if let Some(x) = xbox.as_mut() {
+                match x.state(&s,dead) {
+                    Ok(Some(m)) => {
+                        game_rumble=m; if stop.is_none() { let a=audio_rumble.map(|x|x.0).unwrap_or([0;2]); let mixed=[a[0].max(m[0]),a[1].max(m[1])];
+                        let _ = play(
+                            d,
+                            &mut seq,
+                            Output {
+                                rumble: Some(feedback.rumble(mixed)),
+                                ..Default::default()
+                            },
+                        ); }
+                    }
+                    Err(e) => {
+                        xbox = None;
+                        wanted = None;
+                        tell(&p, e)
+                    }
+                    _ => {}
+                }
+            }
+            if now.duration_since(last) >= Duration::from_millis(16) {
+                if now>=next_measurement {
+                    let m=meter.snapshot(now);measurement=json!({"hz":m.hz,"mean_ms":m.mean_ms,"jitter_ms":m.jitter_ms,"p95_ms":m.p95_ms,"samples":m.samples,"age_ms":m.age_ms,"gaps":m.gaps,"bt_signal":sig.poll(if ep.bt&&ep.stable&&!ep.virtual_usb{ep.id.split_once('-').map(|(_,s)|s)}else{None}),"idle_seconds":idle.idle_for(now).map(|d|d.as_secs()),"idle_supported":idle_supported});
+                    next_measurement=now+Duration::from_millis(240);
+                }
+                let readout = sensors
+                    .latest()
+                    .map(|v| json!({"gyro":v.gyro, "accel":v.accel}));
+                let _=p.send_event(json!({"online":true,"bt":d.bt,"edge":d.edge,"writable":d.writable,"state":s.ui(),"pose":pose.0,"motion_readout":readout,"stick_readout":stick_readout,"telemetry":measurement,"xb":xbox.as_ref().is_some_and(|x|x.kind==xbox::Kind::Xbox),"emulation":xbox.as_ref().map(|x|x.kind.name()).unwrap_or("none"),"feedback":feedback.desired().ui(),"feedback_sent":feedback.sent().ui(),"feedback_pending":feedback.pending(),"feedback_error":feedback.error(),"manual":manual,"lighting":lighting.desired().ui(),"lighting_sent":lighting.sent().ui(),"lighting_pending":lighting.pending(),"lighting_error":lighting.error()}));
+                last = now
+            }
+        } else if now.duration_since(seen) > Duration::from_secs(2) {
+            if let Some(x)=xbox.as_mut(){if x.neutral().is_err() || !ep.stable {xbox=None;wanted=None;}}
+            disconnected.get_or_insert(now);hd=None;device=None;stop=None;contacts=[None;2];scan=now+Duration::from_millis(250);
+            let _=p.send_event(json!({"online":false,"xb":false,"error":"Нет данных HID. Проверь подключение или HidHide."}));
+        }
+    }
+}
+
+fn probe(usb: bool) -> Result<String, String> {
+    let d = io::Pad::preferred(usb)?;
+    if !usb && !d.bt {
+        return Err("No Bluetooth".into());
+    }
+    let mut seq = 0;
+    let fx = Effect {
+        kind: 1,
+        start: 3,
+        force: 4,
+        hz: 0,
+    };
+    let mut b = [0; 1024];
+    let mut log = String::new();
+    for (i, duration) in [80, 340, 7000, 180].into_iter().enumerate() {
+        if i > 0 {
+            let out = Output {
+                fx: Some(if i == 3 {
+                    [Effect::default(); 2]
+                } else {
+                    [fx; 2]
+                }),
+                rumble: Some(if i == 1 { [105, 65] } else { [0, 0] }),
+                ..Default::default()
+            };
+            let r = play(&d, &mut seq, out);
+            log += &format!("output {i} {r:?}\n");
+        }
+        let until = Instant::now() + Duration::from_millis(duration);
+        let mut valid = 0;
+        let mut peak = [0u8; 2];
+        let mut flags = [0u8; 2];
+        while Instant::now() < until {
+            if let Ok(n) = d.h.transfer(&d.ev, &mut b, false, 0, 30) {
+                if let Some(frame) = protocol::decode(&b[..n], d.bt) {
+                    valid += 1;
+                    for j in 0..2 {
+                        peak[j] = peak[j].max(frame.triggers[j]);
+                        flags[j] |= b[if d.bt { 43 + j } else { 42 + j }];
+                    }
+                }
+            }
+        }
+        log += &format!("valid={valid} peak={peak:?} feedback={flags:?}\n");
+    }
+    Ok(log)
+}
+fn test_hd() -> Result<String, String> {
+    let d = io::Pad::open()?;
+    if !d.bt {
+        return Err("Bluetooth only".into());
+    }
+    let mut b = Output::default().packet(true, 0);
+    b[4] = 0x62;
+    let check = protocol::crc(0xa2, &b[..74]);
+    b[74..].copy_from_slice(&check.to_le_bytes());
+    d.send(&mut b)?;
+    let start = Instant::now();
+    for i in 0u8..80 {
+        let deadline = start + Duration::from_micros(i as u64 * 10667);
+        while Instant::now() < deadline {
+            let mut raw = [0; 1024];
+            let _ = d.h.transfer(&d.ev, &mut raw, false, 0, 4);
+        }
+        d.send(&mut protocol::hd_frame((i + 1) & 15, i))?;
+    }
+    Ok(format!("80/80 writes in {:?}", start.elapsed()))
+}
+fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    if args.iter().any(|x| x == "--test-usb") {
+        let result = probe(true)
+            .map(|mut s| {
+                for speaker in [false, true] {
+                    s += &format!("speaker={speaker} result={:?}\n", audio::test(speaker));
+                }
+                s
+            })
+            .unwrap_or_else(|e| e);
+        let _ = fs::write("KuroSense-usb.txt", result);
+        return;
+    }
+    if args.iter().any(|x| x == "--test-hd") {
+        let _ = fs::write("KuroSense-hd.txt", test_hd().unwrap_or_else(|e| e));
+        return;
+    }
+    if args.iter().any(|x| x == "--probe") {
+        let _ = fs::write("KuroSense-probe.txt", probe(false).unwrap_or_else(|e| e));
+        return;
+    }
+    if args.iter().any(|x| x == "--diagnose") {
+        let _ = fs::write("KuroSense-diagnostic.txt", diag());
+        return;
+    }
+    if args.iter().any(|x| x == "--check-xbox") {
+        let result = xbox::Xbox::connect().and_then(|mut x| x.update([0; 12]));
+        let _ = fs::write("KuroSense-xbox.txt", format!("{result:?}"));
+        return;
+    }
+    if args.iter().any(|a| a == "--status") {
+        let _ = fs::write(
+            "KuroSense-status.json",
+            bridge::run("list", "")
+                .unwrap_or_else(|e| json!({"error":e}))
+                .to_string(),
+        );
+        return;
+    }
+    // Render fixtures bypass the live-instance lock and never access the controller.
+    let _instance=if args.iter().any(|a|a.starts_with("--smoke")){None}else{
+        match instance::Instance::normal(){
+            Ok(Some(lock))=>Some(lock),
+            Ok(None)=>{instance::already_running(args.iter().any(|a|a==lifecycle::START_HIDDEN_ARG));return;}
+            Err(e)=>{let _=fs::write(dir().join("startup.log"),format!("Instance guard: {e}"));return;}
+        }
+    };
+    if let Err(e) = ui::launch() {
+        let _ = fs::write(dir().join("startup.log"), e.to_string());
+    }
+}
