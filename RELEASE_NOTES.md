@@ -1,32 +1,18 @@
-## KuroSense — first public release
+## KuroSense 0.4.6 — Game mod discovery
 
-A native Windows x64 controller manager for DualSense, built in Rust. This first public release is version 0.4.5.
+- New **Mods** page: browse a live external community catalog by game, name and feature; sort by recently added, updated or name.
+- Separate mod details with creator credit, source links and on-demand artwork; explicit indication that KuroSense compatibility is unverified.
+- Fetches only when opened or refreshed; bounded local cache and visible-cover loading, with no automatic installation, launching or executing mods.
+- English and Russian UI; native desktop rendering, keyboard-accessible dropdowns and small-window layout.
 
-### Highlights
+Catalog source: [DSX-Mods by Paliverse](https://github.com/Paliverse/DSX-Mods). The software does not bundle, redistribute or mirror the catalog entries, artworks or mods. This release does **not** implement the DSX UDP or named-pipe mod protocol and does not claim that listed mods work with KuroSense.
 
-- English-first desktop interface with a Russian language option.
-- Controller dashboard, two-contact touchpad visualization and smoothed 3D motion diagnostics.
-- Independent adaptive-trigger, vibration, audio-feedback, RGB and player-light controls.
-- Audio-to-haptics with a selected playback source, conditional four-channel HD output, standard HID rumble, EQ, intensity and software buffer controls.
-- Native USB/Bluetooth, optional virtual USB via vDS and optional Xbox 360 / DualShock 4 emulation via ViGEmBus.
-- Named and controller-specific profiles with optional exact-EXE game switching.
-- Optional Windows startup, tray behavior, verified native Bluetooth idle disconnect and local voice commands.
-- Stable connection controls during background status refreshes.
-- Adaptive repaint and background update pacing intended to reduce needless idle work, plus protection against starting a second app instance. CPU savings have not yet been independently measured.
+### Download and verification
 
-- Unified scrollable dropdowns for devices and game bindings. (Device names are preserved.)
-- Repeatable HD test scheduling with a bounded startup pulse, clean initialization and silent drain; verified quad routing for USB/vDS. Physical feedback must still be confirmed by the player.
+Extract KuroSense-0.4.6-Windows-x64.zip, close older instances including the system tray, and open KuroSense.exe. Your configuration is preserved. Windows x64 binary is unsigned. A separate SHA-256 file is provided. 120 unit tests passed; one opt-in live, read-only catalog test validated 41 records, 30 cover references, and the SHA-256 of a sample JPEG. UI smoke tests covered two languages and minimum-size windows on synthetic catalog data. Hardware and game-specific mod behavior are not verified in this release.
 
-- Exact packed DualShock 4 report ABI; explicit mode-switch acknowledgement, rejection recovery and bounded UI timeout.
+### Русский
 
-### Download
+Добавлена вкладка «Моды»: поиск, фильтры, сортировка, новые/обновлённые записи, подробные карточки и ссылки на оригинальные страницы. Каталог загружается по HTTPS, обложки только по необходимости. Это каталог для просмотра, не мод-сервер DSX; работа модов с KuroSense пока не подтверждена. Установка модов автоматически не выполняется. Закрой старый экземпляр программы и запусти новый EXE. Настройки сохраняются.
 
-Extract `KuroSense-0.4.5-Windows-x64.zip` and launch **KuroSense.exe**. A SHA-256 checksum file is included as a separate release asset. The executable is not code-signed. You do not need an additional driver for direct standard HID access. For virtual USB or ViGEm emulation, install the corresponding external driver from its official project release. See the README for setup and mode switching.
-
-### Important limitations
-
-HD audio output requires an active, verified Sony four-channel endpoint. Bluetooth rumble is not native HD haptics. Compatibility with every game, controller firmware, Windows version and simultaneous physical-controller setup is not guaranteed. Device-specific feedback behavior and real end-to-end latency are not established by synthetic tests. Idle disconnect is limited to verified supported native Bluetooth transport.
-
-The release uses the attributed CC BY 4.0 DualSense model by AHarmlessPotato. Upstream dependencies retain their licenses; see the included notices.
-
-**Русский:** [README.ru.md](https://github.com/kurozu-z/kurosense/blob/main/README.ru.md).
+[Russian README](README.ru.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)

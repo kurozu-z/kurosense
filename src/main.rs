@@ -13,6 +13,7 @@ mod io;
 mod i18n;
 mod instance;
 mod lighting;
+mod mod_catalog;
 mod motion;
 mod pad;
 mod protocol;

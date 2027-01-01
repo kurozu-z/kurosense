@@ -1,6 +1,6 @@
 # Third-party notices
 
-Dependency inventory for KuroSense 0.4.5, Windows x64 MSVC. This includes the 130 resolved Cargo packages for this target, including build-time dependencies for completeness. The license expressions are the upstream package metadata, not a new license for KuroSense.
+Dependency inventory for KuroSense 0.4.6, Windows x64 MSVC. This includes the 130 resolved Cargo packages for this target, including build-time dependencies for completeness. The license expressions are the upstream package metadata, not a new license for KuroSense.
 Original license and notice texts are provided in the linked files in `licenses/`. Byte-identical files are deduplicated. The egui/eframe, clipboard-win, profiling and gl-rs license texts that were absent from their crate archives are from the pinned upstream revisions below. This inventory documents upstream terms; it does not grant a project-wide license for the application's own source.
 
 ## Embedded artwork and runtime
@@ -9,6 +9,8 @@ Original license and notice texts are provided in the linked files in `licenses/
 - Rust standard-library runtime: [copyright and license notices supplied by the Rust toolchain](licenses/rust-COPYRIGHT-library.html).
 - The `epaint_default_fonts` package contains additional font licenses (including OFL, Ubuntu Font License and MIT); those files are included below.
 - vDS, ViGEmBus, HidHide and USB/IP are separately installed third-party tools/drivers, not redistributed by KuroSense. Their respective upstream license terms apply if you obtain them.
+
+- External catalog: [DSX-Mods, maintained by Paliverse](https://github.com/Paliverse/DSX-Mods). No upstream catalog entries, artwork, or mod files are distributed in this release; they remain the property of the respective owners. The catalog is viewed dynamically from its original source. KuroSense is independent and does not assert mod compatibility.
 
 ## Dependency inventory
 

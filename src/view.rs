@@ -3,6 +3,8 @@ use super::*;
 mod advanced;
 #[path = "ui_profiles_view.rs"]
 mod profiles_view;
+#[path = "ui_mods.rs"]
+pub(super) mod mods;
 fn stick_number(frame: &Value, axis: usize) -> String {
     if frame["online"] == false || axis >= 4 {
         return "-".to_owned();
@@ -248,6 +250,11 @@ impl View<'_> {
                 self.p().circle_stroke(self.xy(x,y),3.*self.k,Stroke::new(1.5*self.k,c));
                 for(a,b,d,e)in[(0.,-10.,0.,-7.),(0.,7.,0.,10.),(-10.,0.,-7.,0.),(7.,0.,10.,0.)]{seg(a,b,d,e);}
             }
+            9 => {
+                self.stroke(x-9.,y-8.,18.,16.,3.,c);
+                seg(-9.,-3.,9.,-3.);seg(0.,-8.,0.,8.);
+                seg(-4.,-11.,4.,-11.);seg(-1.,-11.,-1.,-8.);
+            }
             _ => {
                 seg(-10., 0., -5., 0.);
                 seg(-5., 0., -2., -8.);
@@ -286,14 +293,20 @@ impl App {
         v.p().image(self.brand.id(), v.rect(34.,38.,40.,40.),
             Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)), WHITE);
         v.text(84., 57., 22., "KuroSense", WHITE);
-        for (i,t) in ["Геймпад","Курки","Подключение","Диагностика","Движение","Звук и отдача","Подсветка","Профили","Настройки"].iter().enumerate(){
-            let y=104.+i as f32*48.;
-            let r=v.hit(28.,y,184.,42.);
-            if r.clicked()&&!self.smoke{self.page=i;}
-            let on=i==self.page;
-            if on||r.hovered(){v.boxy(28.,y,184.,42.,8.,if on{C::from_rgba_unmultiplied(112,168,255,36)}else{tint(12)});}
-            v.icon(53.,y+21.,i,if on{SOFT}else{MUTE});
-            v.text(76.,y+21.,15.,t,if on{WHITE}else{MUTE});
+        let nav=[(0,"Геймпад"),(1,"Триггеры"),(2,"Подключение"),(3,"Диагностика"),(4,"Движение"),
+            (5,"Звук и отдача"),(6,"Подсветка"),(7,"Профили"),(9,"Моды"),(8,"Настройки")];
+        for (row,(page,t)) in nav.into_iter().enumerate(){
+            let y=104.+row as f32*43.5;
+            let r=v.hit(28.,y,184.,40.);
+            if r.clicked()&&!self.smoke&&self.page!=page{
+                if self.page==9{self.mods.close();}
+                self.page=page;
+                if page==9{self.mods.open();}
+            }
+            let on=page==self.page;
+            if on||r.hovered(){v.boxy(28.,y,184.,40.,8.,if on{C::from_rgba_unmultiplied(112,168,255,36)}else{tint(12)});}
+            v.icon(53.,y+20.,page,if on{SOFT}else{MUTE});
+            v.text(76.,y+20.,15.,t,if on{WHITE}else{MUTE});
         }
         let online = self.frame["online"] == true;
         let bt = self.frame["bt"] == true;
@@ -340,7 +353,7 @@ impl App {
             250.,
             60.,
             29.,
-            ["Мой геймпад","Адаптивные курки","Подключение","Диагностика","Тест движения","Звук и отдача","Подсветка","Профили","Настройки"][self.page],
+            ["Мой геймпад","Адаптивные курки","Подключение","Диагностика","Тест движения","Звук и отдача","Подсветка","Профили","Настройки","Игровые моды"][self.page],
             WHITE,
         );
         if let Some(n) = self.frame["state"]["battery"].as_u64() {
@@ -365,6 +378,7 @@ impl App {
             5 => self.audio_page(&v,can,bt,xb),
             6 => self.lights_page(&v,can),
             7 => self.profiles_page(&mut v),
+            9 => self.mods_page(&mut v),
             _ => self.settings_page(&mut v),
         }
         if Instant::now() < self.until {

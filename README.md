@@ -27,7 +27,7 @@ KuroSense gives you a single place to configure a DualSense, inspect its input, 
 | Audio & haptics | Game profiles |
 | ![Audio-to-haptics controls](docs/screenshots/audio.png) | ![Named profiles and executable bindings](docs/screenshots/profiles.png) |
 
-See also [Adaptive triggers](docs/screenshots/triggers.png), [Connection dropdown](docs/screenshots/connection.png), [Settings](docs/screenshots/settings.png), and [Diagnostics](docs/screenshots/diagnostics.png).
+See [Mods catalog (synthetic example)](docs/screenshots/mods.png) and [mod detail (synthetic example)](docs/screenshots/mod-details.png). See also [Adaptive triggers](docs/screenshots/triggers.png), [Connection dropdown](docs/screenshots/connection.png), [Settings](docs/screenshots/settings.png), and [Diagnostics](docs/screenshots/diagnostics.png).
 
 *Screenshots are rendered by the application using controlled example data; they are not hardware performance measurements.*
 
@@ -39,6 +39,8 @@ See also [Adaptive triggers](docs/screenshots/triggers.png), [Connection dropdow
 - **Game profiles.** Save named settings, associate them with verified controller identities and optionally switch automatically when an explicitly selected game EXE starts or stops.
 - **Connection modes.** Native USB/Bluetooth, an optional virtual USB bridge through vDS, or Xbox 360 / DualShock 4 emulation via ViGEmBus. Select the physical controller to manage.
 - **Desktop integration.** Optional start with Windows, minimize or close to the system tray, single-instance protection, and idle disconnect where supported. Adaptive repaint and background update pacing are designed to reduce unnecessary idle work; no CPU benchmark is claimed. Local voice commands are available through Windows speech recognition when explicitly enabled.
+- **Game mod discovery.** Browse a read-only community catalog with search, feature filters, recent additions/updates and a detail view. External mod pages open only when requested. Listing a mod does not establish KuroSense compatibility.
+
 - **Language.** English by default; Russian is available from Settings.
 
 ## Getting started
@@ -67,6 +69,12 @@ Install external drivers from their official releases and follow their own instr
 - Capture starts only after you select a source and press Start. The system's default output is not changed, and the captured sound is not replayed through the controller speaker.
 
 [Audio-to-haptics configuration and technical notes (Russian)](AUDIO-TO-HAPTICS.md)
+
+### Game mods
+
+Open **Mods** to browse the live [DSX-Mods catalog by Paliverse](https://github.com/Paliverse/DSX-Mods). Searching and filtering are local. The application requests the upstream catalog and visible covers over HTTPS only when you open or refresh the page, and keeps a bounded local cache under %LOCALAPPDATA%/KuroSense/mods-catalog-v1. The external source may receive the normal network information associated with these requests. No controller data or telemetry is sent to it.
+
+This is a read-only discovery feature, not a DSX-compatible mod server: it does not install, execute or control game mods, and their compatibility with KuroSense is unverified. No third-party catalog entries or cover files are bundled, mirrored or included in the release. Catalog text and artwork remain the property of their respective owners; the catalog is independently maintained by Paliverse. KuroSense is not endorsed by DSX or Paliverse.
 
 ## Compatibility & privacy
 

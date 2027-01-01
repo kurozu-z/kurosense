@@ -854,6 +854,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -959,7 +961,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kurosense"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "cc",
  "crc32fast",

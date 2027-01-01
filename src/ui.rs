@@ -386,11 +386,11 @@ fn approved_brand_icon_is_valid_rgba() {
     assert!(icon.rgba.chunks_exact(4).any(|p|p[3]==255));
 }
 pub fn launch() -> eframe::Result<()> {
-    let test = std::env::args().any(|a| matches!(a.as_str(), "--smoke" | "--smoke-connection" | "--smoke-input" | "--smoke-advanced" | "--smoke-ru" | "--smoke-idle" | "--smoke-idle-baseline"));
+    let test = std::env::args().any(|a| matches!(a.as_str(), "--smoke" | "--smoke-connection" | "--smoke-input" | "--smoke-advanced" | "--smoke-ru" | "--smoke-idle" | "--smoke-idle-baseline" | "--smoke-mods"));
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("KuroSense")
-            .with_inner_size([1040., 684.])
+            .with_inner_size(if test&&std::env::args().any(|a|a=="--smoke-mods-small"){[800.,535.]}else{[1040.,684.]})
             .with_min_inner_size([800., 535.])
             .with_icon(app_icon())
             .with_decorations(false)
@@ -447,6 +447,8 @@ struct App {
     connection_smoke: bool,
     input_smoke: bool,
     advanced_smoke: bool,
+    mods_smoke: bool,
+    mods: view::mods::ModsUi,
     shot: usize,
     sent: bool,
     paused: bool,
@@ -482,6 +484,7 @@ impl App {
         let connection_smoke = std::env::args().any(|a| a == "--smoke-connection");
         let input_smoke = std::env::args().any(|a| a == "--smoke-input");
         let advanced_smoke=std::env::args().any(|a|a=="--smoke-advanced");
+        let mods_smoke=std::env::args().any(|a|a=="--smoke-mods");
         let idle_baseline=std::env::args().any(|a|a=="--smoke-idle-baseline");
         let idle_smoke=idle_baseline||std::env::args().any(|a|a=="--smoke-idle");
         let isolated = smoke;
@@ -510,7 +513,7 @@ impl App {
             rx,
             reply,
             worker: handle,
-            page: if connection_smoke { 2 } else { 0 },
+            page: if mods_smoke { 9 } else if connection_smoke { 2 } else { 0 },
             frame: Value::Null,
             status: Value::Null,
             last: now,
@@ -540,6 +543,8 @@ impl App {
             connection_smoke,
             input_smoke,
             advanced_smoke,
+            mods_smoke,
+            mods:view::mods::ModsUi::new(smoke),
             shot: 0,
             sent: false,
             paused: false,
@@ -558,6 +563,10 @@ impl App {
             app.input_fixture();
         } else if advanced_smoke {
             app.advanced_fixture();
+        } else if mods_smoke {
+            app.frame=json!({"online":true,"bt":true,"emulation":"none","state":{"battery":80}});
+            app.status=json!({"ready":true,"svc":4});
+            app.mods.open();app.mods.fixture(0);
         } else {
             // The named/default profile is applied only after the selected physical identity
             // is known. Never send old global settings to an unrelated second controller.
@@ -1098,7 +1107,7 @@ impl eframe::App for App {
                         .flat_map(|p| p.to_srgba_unmultiplied())
                         .collect();
                     let _ = image::save_buffer(
-                        format!("{}-{}.png", if self.connection_smoke {"connection"} else if self.input_smoke {"input"} else if self.advanced_smoke {"advanced"} else {"sense"},self.shot),
+                        format!("{}-{}.png", if self.connection_smoke {"connection"} else if self.input_smoke {"input"} else if self.advanced_smoke {"advanced"} else if self.mods_smoke {"mods"} else {"sense"},self.shot),
                         &bytes,
                         image.width() as u32,
                         image.height() as u32,
@@ -1106,7 +1115,7 @@ impl eframe::App for App {
                     );
                     self.shot += 1;
                     self.sent = false;
-                    if self.input_smoke {self.input_fixture();} else if self.advanced_smoke {self.advanced_fixture();} else if self.connection_smoke&&std::env::args().any(|a|a=="--smoke-emulation"){self.emulation_fixture();} else if !self.connection_smoke { self.page = self.shot.min(4); }
+                    if self.input_smoke {self.input_fixture();} else if self.advanced_smoke {self.advanced_fixture();} else if self.mods_smoke {self.mods.fixture(self.shot);} else if self.connection_smoke&&std::env::args().any(|a|a=="--smoke-emulation"){self.emulation_fixture();} else if !self.connection_smoke { self.page = self.shot.min(4); }
                     self.last = Instant::now();
                     if self.shot >= if self.connection_smoke||self.input_smoke||self.advanced_smoke {8} else {5} {
                         ctx.send_viewport_cmd(ViewportCommand::Close)
@@ -1143,7 +1152,7 @@ impl eframe::App for App {
         if self.idle_smoke {self.idle_frames+=1;}
         let delay=if self.idle_baseline||(self.smoke&&!self.idle_smoke){Duration::from_millis(32)}
             else{self.cadence.delay(self.page,self.adv.diag_tab,self.rt.voice.is_some(),
-                self.operation_busy()||self.adv.audio_pending||self.audio_busy,self.adv.running(),now)};
+                self.operation_busy()||self.adv.audio_pending||self.audio_busy||(self.page==9&&self.mods.busy()),self.adv.running(),now)};
         ctx.request_repaint_after(delay);
     }
 }
