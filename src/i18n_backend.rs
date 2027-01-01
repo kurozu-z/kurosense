@@ -5,7 +5,7 @@ const EXACT: &[(&str,&str)] = &[
     ("HD probe needs direct writable Bluetooth with no emulation or audio-rumble stream.", "Для HD-теста нужен прямой Bluetooth с доступом записи, без эмуляции и вибрации от звука."),
     ("HD test already running", "HD-тест уже выполняется"),
     ("HD gain is zero; increase it and apply feedback settings first", "Увеличь силу HD-отдачи и примени настройки"),
-    ("HD probe started: left, right, then silence.", "HD-тест: слева, справа, затем тишина."),
+    ("HD probe: brief initialization, then left and right HD signals.", "HD-тест: короткая начальная вибрация, затем HD слева и справа."),
     ("No active controller for HD probe", "Нет активного геймпада для HD-теста"),
     ("HD reports submitted. Feel left then right; vibration itself is not verified.", "HD-сигнал отправлен. Проверь отдачу слева, затем справа."),
     ("HD test cancelled", "HD-тест отменён"),

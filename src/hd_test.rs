@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 // catch-up sends must not substitute for this cadence.
 pub const PERIOD: Duration = Duration::from_micros(10_667);
 pub const PRIME: u16 = 8;
+const INIT_PULSE: Duration = Duration::from_millis(40);
+const INIT_REPORTS: u8 = 3;
 pub const EFFECT: u16 = 80;
 pub const DRAIN: u16 = 28;
 pub const TOTAL: u16 = PRIME + EFFECT + DRAIN;
@@ -40,6 +42,8 @@ struct Run {
     next: Instant,
     expires: Instant,
     gain: u8,
+    setup: u8,
+    setup_motors: [u8; 2],
 }
 impl Test {
     pub fn active(&self) -> bool {
@@ -48,7 +52,7 @@ impl Test {
     pub fn state(&self) -> Value {
         json!({"running":self.active(),"sent":self.sent,"total":TOTAL,"late":self.late,"error":self.error})
     }
-    pub fn begin(&mut self, now: Instant, gain: u8) -> Result<(), String> {
+    pub fn begin(&mut self, now: Instant, gain: u8, setup_motors: [u8; 2]) -> Result<(), String> {
         if self.active() {
             return Err("HD test already running".into());
         }
@@ -62,13 +66,20 @@ impl Test {
             next: now,
             expires: now + Duration::from_secs(4),
             gain: gain.min(100),
+            setup: 0,
+            setup_motors: setup_motors.map(|m| m.min(16)),
         });
         Ok(())
     }
     /// Request finer Windows waits only for an explicitly started real probe.
     /// Synthetic tests never call this entry point.
-    pub fn begin_hardware(&mut self, now: Instant, gain: u8) -> Result<(), String> {
-        self.begin(now, gain)?;
+    pub fn begin_hardware(
+        &mut self,
+        now: Instant,
+        gain: u8,
+        setup_motors: [u8; 2],
+    ) -> Result<(), String> {
+        self.begin(now, gain, setup_motors)?;
         self.timer = TimerPeriod::high_resolution();
         Ok(())
     }
@@ -115,6 +126,35 @@ impl Test {
         }
         if now.saturating_duration_since(r.next) > Duration::from_millis(4) {
             self.late = self.late.saturating_add(1);
+        }
+        // Real hardware confirmed HD works after ordinary rumble. Reproduce
+        // that exact *mode transition* before each HD stream, including the
+        // ordinary zero-stop packet and then neutral flags. A short tiny
+        // start pulse is bounded in amplitude and respects requested gains.
+        if r.setup < INIT_REPORTS {
+            let setup = r.setup;
+            let o = match setup {
+                0 => protocol::Output {
+                    rumble: Some(r.setup_motors),
+                    ..Default::default()
+                },
+                1 => protocol::Output {
+                    rumble: Some([0; 2]),
+                    ..Default::default()
+                },
+                _ => protocol::Output::default(),
+            };
+            let mut b = o.packet(true, *seq);
+            *seq = (*seq + 1) & 15;
+            if let Err(e) = send(&mut b) {
+                self.cancel(seq, &mut send);
+                let err = format!("HD initialization {}/{}: {}", setup + 1, INIT_REPORTS, e);
+                self.error = Some(err.clone());
+                return Some(Err(err));
+            }
+            r.setup += 1;
+            r.next = now + if setup == 0 { INIT_PULSE } else { PERIOD };
+            return None;
         }
         // Recover small scheduler jitter without accumulating drift; never
         // send catch-up bursts. A major stall rebases rather than replaying backlog.
@@ -191,10 +231,42 @@ mod tests {
         for run in 0..2 {
             let first_seq = seq;
             let at = start + Duration::from_secs(run * 5);
-            t.begin(at, 100).unwrap();
+            t.begin(at, 100, [16, 11]).unwrap();
             let mut sent = Vec::new();
+            // The same Output builder used by real ordinary buzz gives exact
+            // flag/motor order. No HD frame can precede the transition.
+            let prep = [
+                protocol::Output {
+                    rumble: Some([16, 11]),
+                    ..Default::default()
+                },
+                protocol::Output {
+                    rumble: Some([0; 2]),
+                    ..Default::default()
+                },
+                protocol::Output::default(),
+            ];
+            for (i, when) in [at, at + INIT_PULSE, at + INIT_PULSE + PERIOD]
+                .into_iter()
+                .enumerate()
+            {
+                let expected = prep[i].packet(true, (first_seq + i as u8) & 15);
+                assert!(t
+                    .tick(when, &mut seq, |b| {
+                        assert_eq!(*b, expected);
+                        Ok(())
+                    })
+                    .is_none());
+                assert!(t
+                    .tick(when + Duration::from_micros(100), &mut seq, |_| panic!(
+                        "init burst"
+                    ))
+                    .is_none());
+            }
+            assert_eq!(t.state()["sent"], 0);
+            let wave_start = at + INIT_PULSE + PERIOD * 2;
             for i in 0..TOTAL {
-                let now = at + PERIOD * u32::from(i);
+                let now = wave_start + PERIOD * u32::from(i);
                 let result = t.tick(now, &mut seq, |b| {
                     sent.push(b.clone());
                     Ok(())
@@ -211,7 +283,7 @@ mod tests {
             assert!(t.state()["error"].is_null());
             for (i, b) in sent.iter().enumerate() {
                 assert_eq!(b[0], 0x32);
-                assert_eq!(b[1], ((first_seq + i as u8) & 15) << 4);
+                assert_eq!(b[1], ((first_seq + INIT_REPORTS + i as u8) & 15) << 4);
                 assert_eq!(b[10], i as u8);
                 assert_eq!(b[138..], protocol::crc(0xa2, &b[..138]).to_le_bytes());
                 if i < PRIME as usize || i >= (PRIME + EFFECT) as usize {
@@ -235,7 +307,7 @@ mod tests {
         let mut t = Test::default();
         let mut seq = 0;
         for failed in [false, true] {
-            t.begin(at, 80).unwrap();
+            t.begin(at, 80, [16, 11]).unwrap();
             let mut sent = vec![];
             if failed {
                 t.tick(at, &mut seq, |b| {
@@ -272,11 +344,20 @@ mod tests {
         let at = Instant::now();
         let mut t = Test::default();
         let mut seq = 0;
-        assert!(t.begin(at, 0).is_err());
+        assert!(t.begin(at, 0, [0; 2]).is_err());
         assert!(!t.active());
-        t.begin(at, 50).unwrap();
-        assert!(t.begin(at, 50).is_err());
-        let late = at + Duration::from_millis(80);
+        t.begin(at, 50, [0; 2]).unwrap();
+        assert!(t.begin(at, 50, [0; 2]).is_err());
+        for when in [at, at + INIT_PULSE, at + INIT_PULSE + PERIOD] {
+            assert!(t
+                .tick(when, &mut seq, |b| {
+                    assert_eq!(b[0], 0x31);
+                    assert_eq!(&b[5..7], &[0, 0]);
+                    Ok(())
+                })
+                .is_none());
+        }
+        let late = at + Duration::from_millis(160);
         t.tick(late, &mut seq, |_| Ok(()));
         assert_eq!(t.state()["late"], 1);
         assert_eq!(t.input_timeout_ms(late), 3);
@@ -301,10 +382,10 @@ mod tests {
         let mut t = Test::default();
         let now = Instant::now();
         let mut seq = 0;
-        t.begin(now, 70).unwrap();
+        t.begin(now, 70, [16, 11]).unwrap();
         t.disconnected();
         assert!(t.tick(now, &mut seq, |_| panic!("disconnected")).is_none());
         assert!(!t.active());
-        assert!(t.begin(now, 70).is_ok());
+        assert!(t.begin(now, 70, [16, 11]).is_ok());
     }
 }

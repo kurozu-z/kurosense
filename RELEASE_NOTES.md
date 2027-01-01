@@ -15,7 +15,7 @@ A native Windows x64 controller manager for DualSense, built in Rust.
 - Adaptive repaint and background update pacing intended to reduce needless idle work, plus protection against starting a second app instance. CPU savings have not yet been independently measured.
 
 - Unified scrollable dropdowns for devices and game bindings. (Device names are preserved.)
-- Repeatable HD test scheduling with clean initialization and silent drain; verified quad routing for USB/vDS. Physical feedback must still be confirmed by the player.
+- Repeatable HD test scheduling with a bounded startup pulse, clean initialization and silent drain; verified quad routing for USB/vDS. Physical feedback must still be confirmed by the player.
 
 ### Download
 

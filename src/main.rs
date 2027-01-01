@@ -221,8 +221,9 @@ fn device_worker(rx: mpsc::Receiver<Value>, p: Proxy, mut ep: io::Endpoint) {
                         if stop.take().is_some(){
                             if let Err(e)=play(d,&mut seq,Output{rumble:Some([0;2]),..Default::default()}){tell(&p,e);continue;}
                         }
-                        match play(d,&mut seq,Output::default()).and_then(|_|hd.begin_hardware(Instant::now(),feedback.hd_gain())){
-                            Ok(())=>tell(&p,"HD probe started: left, right, then silence."),
+                        let init=feedback::scale_rumble(feedback.rumble([16,11]),feedback.hd_gain());
+                        match hd.begin_hardware(Instant::now(),feedback.hd_gain(),init){
+                            Ok(())=>tell(&p,"HD probe: brief initialization, then left and right HD signals."),
                             Err(e)=>tell(&p,e)
                         }
                     }else{tell(&p,"No active controller for HD probe");}
@@ -444,9 +445,8 @@ fn test_hd() -> Result<String,String>{
     // Explicit CLI probe shares exactly the interactive scheduler. It does not
     // claim physical actuator response from HID write success.
     let mut seq=0;
-    play(&d,&mut seq,Output::default())?;
     let mut test=hd_test::Test::default();let start=Instant::now();
-    test.begin_hardware(start,100)?;
+    test.begin_hardware(start,100,[16,11])?;
     loop {
         if let Some(result)=test.tick(Instant::now(),&mut seq,|b|d.send(b)){
             result?;return Ok(format!("{}/{} report writes in {:?}; physical vibration unverified",hd_test::TOTAL,hd_test::TOTAL,start.elapsed()))
